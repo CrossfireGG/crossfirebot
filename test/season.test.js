@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   LEGACY_SEASON_SEED,
+  SEASON7_PLAYOFF_ROUND_MIGRATIONS,
   SEASON7_PLAYOFF_ROUNDS,
   currentSeason,
   easternDateKey,
@@ -12,6 +13,7 @@ import {
   isKnownRoundName,
   makeSeasonId,
   mergeMissingSeasonRounds,
+  migrateSeasonRounds,
   parseRoundsText,
   parseSeasonDate,
   parseSeasonTime,
@@ -170,6 +172,42 @@ test('Season 7 playoff rounds append once without replacing staff edits', () => 
 
   const second = mergeMissingSeasonRounds(first.season, SEASON7_PLAYOFF_ROUNDS, { endDate: '2026-12-13' });
   assert.equal(second.added.length, 0);
+  assert.deepEqual(second.season.rounds, first.season.rounds);
+});
+
+test('Thanksgiving schedule migration updates old values once and preserves staff edits', () => {
+  const oldLower3 = {
+    name: 'Lower Bracket - Round 3',
+    startDate: '2026-11-24',
+    endDate: '2026-11-26',
+    defaultDate: '2026-11-25',
+    defaultTime: '20:00'
+  };
+  const customUpper4 = {
+    name: 'Upper Bracket - Round 4',
+    startDate: '2026-11-30',
+    endDate: '2026-12-02',
+    defaultDate: '2026-12-01',
+    defaultTime: '21:00'
+  };
+  const first = migrateSeasonRounds(
+    { ...season7, rounds: [...season7.rounds, oldLower3, customUpper4] },
+    SEASON7_PLAYOFF_ROUND_MIGRATIONS,
+    SEASON7_PLAYOFF_ROUNDS
+  );
+
+  assert.deepEqual(first.updated, ['Lower Bracket - Round 3']);
+  assert.deepEqual(findSeasonRound(first.season, ['Lower Bracket - Round 3']), {
+    name: 'Lower Bracket - Round 3',
+    startDate: '2026-11-24',
+    endDate: '2026-11-25',
+    defaultDate: '2026-11-24',
+    defaultTime: '20:00'
+  });
+  assert.deepEqual(findSeasonRound(first.season, ['Upper Bracket - Round 4']), customUpper4);
+
+  const second = migrateSeasonRounds(first.season, SEASON7_PLAYOFF_ROUND_MIGRATIONS, SEASON7_PLAYOFF_ROUNDS);
+  assert.equal(second.updated.length, 0);
   assert.deepEqual(second.season.rounds, first.season.rounds);
 });
 
