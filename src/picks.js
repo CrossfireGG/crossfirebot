@@ -7,7 +7,7 @@
 //                          message with the full scoring, and the top 10, edited in place each
 //                          time a result changes anyone's decided picks
 //   leader note            one line when first place changes hands
-//   champion picks         once, when the bracket is over
+//   champion picks         once, when the champion is crowned (the grand final is played)
 // The lock time always comes from the API (it moves if the first match starts earlier).
 
 import { EmbedBuilder, escapeMarkdown } from 'discord.js';
@@ -84,12 +84,39 @@ export function decidedTotal(entries = []) {
   return entries.reduce((sum, entry) => sum + (Number(entry?.score?.decided) || 0), 0);
 }
 
-// Over when every pick of the fullest bracket is decided (or totalMatches of them, when set).
-export function bracketComplete(entries = [], totalMatches = 0) {
-  const mostDecided = Math.max(0, ...entries.map((entry) => Number(entry?.score?.decided) || 0));
-  const mostPicked = Math.max(0, ...entries.map((entry) => Number(entry?.picked) || 0));
-  const needed = totalMatches > 0 ? totalMatches : mostPicked;
-  return needed > 0 && mostDecided >= needed;
+const pickedCount = (entry) => Number(entry?.picked) || 0;
+const decidedCount = (entry) => Number(entry?.score?.decided) || 0;
+
+// How many picks a full bracket has: totalMatches when set, else the fullest bracket's count.
+function picksNeeded(entries, totalMatches) {
+  return totalMatches > 0 ? totalMatches : Math.max(0, ...entries.map(pickedCount));
+}
+
+// True while some bracket still has a pick waiting on a match, so scores can still change.
+export function picksStillOpen(entries = [], totalMatches = 0) {
+  const needed = picksNeeded(entries, totalMatches);
+  return entries.some((entry) => decidedCount(entry) < Math.min(pickedCount(entry), needed));
+}
+
+// Over only once the champion is crowned (the grand final is played), so the champion pick's
+// points are in. The site counts a pick as decided as soon as it can't come true any more (its
+// team is out), so a bracket full of eliminated teams is fully decided long before the final:
+// that alone says nothing. What does: a full bracket whose champion is still in has its grand
+// final pick open until the final is played, so one that is fully decided means the final is
+// done and that team won. If no bracket backed the winner, FACEIT's count of finished playoff
+// games (finishedGames) says when every match is played.
+export function bracketComplete(entries = [], totalMatches = 0, finishedGames = null) {
+  const needed = picksNeeded(entries, totalMatches);
+  if (!(needed > 0) || picksStillOpen(entries, totalMatches)) return false;
+  return Boolean(crownedChampion(entries, totalMatches)) || (Number.isFinite(finishedGames) && finishedGames >= needed);
+}
+
+// The team that won it all, read from the brackets (see above), or null while the final is
+// unplayed or when no bracket picked the winner.
+export function crownedChampion(entries = [], totalMatches = 0) {
+  const needed = picksNeeded(entries, totalMatches);
+  if (!(needed > 0) || picksStillOpen(entries, totalMatches)) return null;
+  return entries.find((entry) => entry?.champion && !entry.championOut && decidedCount(entry) >= needed)?.champion || null;
 }
 
 function showName(name) {
@@ -233,15 +260,21 @@ export function leaderChangeText({ leader, previousName, eventName }) {
   return `👑 **New leader in the ${eventName} bracket picks:** ${showName(leader?.name)} (${pointsText(leader?.score?.total)}) takes first place${previousName ? ` from ${showName(previousName)}` : ''}.`;
 }
 
-export function championsEmbed({ entries, links, eventName }) {
+// "🏆 Without a Roof are your Season 7 champions" when the winner is known (some bracket picked
+// them), else the plain "final standings" title.
+export function championsEmbed({ entries, links, eventName, totalMatches = 0 }) {
   const tally = championTally(entries);
   const shown = tally.slice(0, 10).map(({ team, count }) => `${showName(team)}: ${count}`);
   if (tally.length > shown.length) shown.push(`…and ${tally.length - shown.length} more teams`);
+  const champion = crownedChampion(entries, totalMatches);
+  const season = String(eventName).replace(/\s+playoffs?$/i, '') || eventName;
+  const calledIt = champion ? (tally.find(({ team }) => team === champion)?.count || 0) : 0;
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLOR)
-    .setTitle(`🏆 ${eventName} bracket picks: final standings`)
+    .setTitle(champion ? `🏆 ${champion} are your ${season} champions` : `🏆 ${eventName} bracket picks: final standings`)
     .setDescription([
-      'The bracket is complete. Final top 10 and who each picked to win it all:',
+      ...(champion ? [`**${calledIt} of ${entries.length} bracket${entries.length === 1 ? '' : 's'}** called it.`, ''] : []),
+      `${champion ? '' : 'The bracket is complete. '}Final top 10 and who each picked to win it all:`,
       '',
       ...standingsLines(entries, 10, { champions: true }),
       '',
@@ -339,6 +372,7 @@ export function createPicks({ client, config, fetchImpl = globalThis.fetch, now 
   let timer = null;
   let channelId = config.picksChannelId || null;
   let channelWarned = false;
+  let finalChecked = false;
 
   async function refreshInfo() {
     info = await api.getInfo();
@@ -463,9 +497,11 @@ export function createPicks({ client, config, fetchImpl = globalThis.fetch, now 
           .catch((error) => console.warn('[Picks] leader note failed:', error.message));
       }
     }
-    if (bracketComplete(board.entries, config.picksTotalMatches)) {
-      if (!(await post(championsEmbed({ entries: board.entries, links, eventName })))) return total !== seen;
+    const finished = gamesReadable && gamesFinished >= 0 ? gamesFinished : null;
+    if (bracketComplete(board.entries, config.picksTotalMatches, finished)) {
+      if (!(await post(championsEmbed({ entries: board.entries, links, eventName, totalMatches: config.picksTotalMatches })))) return total !== seen;
       await savePicksState(eventId, { finalPostedAt: new Date(now()).toISOString() });
+      finalChecked = true;
     }
     return total !== seen;
   }
@@ -476,7 +512,18 @@ export function createPicks({ client, config, fetchImpl = globalThis.fetch, now 
     running = true;
     try {
       const state = await getPicksState(eventId);
-      if (state.finalPostedAt) return;
+      if (state.finalPostedAt) {
+        if (finalChecked) return;
+        // Checked once per start: an older version called the bracket over while matches were
+        // still being played. If the site still has picks open, the picks carry on.
+        const board = await api.getAll();
+        finalChecked = true;
+        if (!board.locked || !picksStillOpen(board.entries, config.picksTotalMatches)) return;
+        console.warn(`[Picks] the final post was made at ${state.finalPostedAt} but picks are still open on the site: carrying on.`);
+        await savePicksState(eventId, { finalPostedAt: null });
+        state.finalPostedAt = null;
+        standingsAt = 0;
+      }
       if (!info || now() - infoAt >= INFO_REFRESH_MS) await refreshInfo();
       let locksAtMs = Date.parse(info.locksAt);
 
