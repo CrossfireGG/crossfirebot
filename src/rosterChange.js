@@ -348,7 +348,7 @@ export function faceitTeamPageUrl(url) {
   return /^https?:\/\/(www\.)?faceit\.com\//i.test(String(url || '').trim()) ? String(url).trim() : null;
 }
 
-// --- After a confirmed change: undo, the FACEIT check, reminders ---------------------------------
+// --- After a confirmed change: undo, the FACEIT check ------------------------------------------
 
 // The steps that put a change back, from the snapshot the sheet script returned with it. The rows
 // must still hold what the change left (else someone changed them since, and undo stops).
@@ -417,15 +417,4 @@ export function checkFaceitRoster(expectations, faceitTeam) {
 // "Team X (Starter 2, same SteamID64 and FACEIT)" lines for a duplicate-player warning.
 export function duplicatePlayerLines(matches = []) {
   return matches.map((match) => `• **${match.teamName}** · ${match.label}${match.alias ? ` (${match.alias})` : ''} · same ${(match.matchedOn || []).join(' and ')}`);
-}
-
-// When an unfinished roster change (no "Done on FACEIT" yet) needs a reminder: 'soon' once when the
-// team's next match is within soonMinutes, else 'late' every everyHours (at most maxReminders).
-export function rosterReminderDue(record, { now = Date.now(), nextMatchMs = null, everyHours = 3, maxReminders = 4, soonMinutes = 120 } = {}) {
-  if (!record || record.doneAt || record.undoneAt || !record.adminMessageId) return null;
-  if (nextMatchMs && nextMatchMs > now && nextMatchMs - now <= soonMinutes * 60 * 1000 && !record.soonRemindedAt) return 'soon';
-  const count = Number(record.reminderCount || 0);
-  if (count >= maxReminders) return null;
-  const since = Date.parse(record.lastRemindedAt || record.createdAt || '') || now;
-  return now - since >= everyHours * 60 * 60 * 1000 ? 'late' : null;
 }

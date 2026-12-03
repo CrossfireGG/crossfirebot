@@ -117,7 +117,6 @@ import {
   createRosterChange,
   saveRosterChange,
   getRosterChange,
-  listOpenRosterChanges,
   listArenaLinks,
   getReactionRoleMessages
 } from './store.js';
@@ -256,8 +255,7 @@ import {
   rosterUndoPlan,
   rosterFaceitExpectations,
   checkFaceitRoster,
-  duplicatePlayerLines,
-  rosterReminderDue
+  duplicatePlayerLines
 } from './rosterChange.js';
 import {
   ARENA_APPEAL_TYPES,
@@ -9262,47 +9260,6 @@ async function handleRosterDone(interaction) {
   }
 }
 
-// Every 10 minutes: roster changes not marked "Done on FACEIT" get a reminder (a reply to the admin
-// post, pinging the admin handling the ticket, else the roster change roles).
-let lastRosterReminderCheckAt = 0;
-async function remindRosterChanges(now = Date.now()) {
-  if (now - lastRosterReminderCheckAt < 10 * 60 * 1000) return;
-  lastRosterReminderCheckAt = now;
-  for (const record of await listOpenRosterChanges()) {
-    const ticket = record.ticketId ? await getTicket(record.ticketId).catch(() => null) : null;
-    const nextMatchMs = Date.parse(ticket?.nextMatchIso || '') || null;
-    const due = rosterReminderDue(record, {
-      now,
-      nextMatchMs,
-      everyHours: config.rosterDoneReminderHours,
-      maxReminders: config.rosterDoneReminderMax,
-      soonMinutes: config.rosterDoneSoonMinutes
-    });
-    if (!due) continue;
-    const message = await rosterAdminMessage(record);
-    if (!message) {
-      // The post was deleted (or Discord is down): give up after a few tries.
-      const misses = Number(record.adminMessageMisses || 0) + 1;
-      await saveRosterChange(record.id, misses >= 3 ? { adminMessageMisses: misses, adminMessageId: null } : { adminMessageMisses: misses }).catch(() => null);
-      continue;
-    }
-    const handler = ticket?.claimedBy || null;
-    const ping = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
-    const asked = Date.parse(record.createdAt || '') || now;
-    const text = due === 'soon'
-      ? `⏰ ${ping} **${record.teamName}** plays <t:${Math.floor(nextMatchMs / 1000)}:R> and this roster change isn't done on FACEIT yet.`
-      : `⏰ ${ping} This roster change for **${record.teamName}** (asked <t:${Math.floor(asked / 1000)}:R>) isn't done on FACEIT yet.`;
-    const sent = await message.reply({
-      content: text,
-      allowedMentions: handler ? { parse: [], users: [handler], repliedUser: false } : { parse: [], roles: config.rosterChangePingRoleIds, repliedUser: false }
-    }).then(() => true).catch(() => false);
-    if (!sent) continue;
-    await saveRosterChange(record.id, due === 'soon'
-      ? { soonRemindedAt: new Date(now).toISOString() }
-      : { lastRemindedAt: new Date(now).toISOString(), reminderCount: Number(record.reminderCount || 0) + 1 }).catch(() => null);
-  }
-}
-
 // --- Streaming applications -------------------------------------------------------------------
 // Every 5 minutes: new rows on the Streaming Application form's response tab are posted in
 // CASTER_APPLICATION_CHANNEL_ID pinging CASTER_APPLICATION_PING_IDS. The last row seen is kept in
@@ -10027,7 +9984,6 @@ async function runStreamOperationsTick(now = Date.now()) {
   await syncSheetResultsAndStats(now).catch((error) => console.error('Sheet results/stats sync failed:', error));
   await postNewCasterApplications(now).catch((error) => console.error('Caster applications failed:', error));
   await syncTicketPriorities(now).catch((error) => console.error('Ticket priorities failed:', error));
-  await remindRosterChanges(now).catch((error) => console.error('Roster change reminders failed:', error));
   await syncCrewAvailability(now).catch((error) => console.error('Crew availability sync failed:', error));
   await sendCrewAvailabilityReminders(now).catch((error) => console.error('Crew availability reminders failed:', error));
   const active = (await listStreamRequests()).filter((request) =>

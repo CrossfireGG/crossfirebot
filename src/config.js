@@ -255,11 +255,6 @@ export function getConfig() {
     // Twitter, FACEIT and HLTV are written as hyperlinks showing this text (the tab uses "…").
     rosterLinkLabel: process.env.ROSTER_LINK_LABEL || '…',
     rosterChangePingRoleIds: parseCsvValue(process.env.ROSTER_CHANGE_PING_ROLE_IDS || process.env.ADMIN_ALERT_ROLE_IDS || ''),
-    // Roster changes not marked "Done on FACEIT": remind every N hours (at most M times), and once
-    // when the team's next match is within the soon window.
-    rosterDoneReminderHours: Math.max(1, Number(process.env.ROSTER_DONE_REMINDER_HOURS || 3) || 3),
-    rosterDoneReminderMax: Math.max(0, Number(process.env.ROSTER_DONE_REMINDER_MAX ?? 4) || 0),
-    rosterDoneSoonMinutes: Math.max(15, Number(process.env.ROSTER_DONE_SOON_MINUTES || 120) || 120),
     // Crossfire Arena 10mans: when the draft on FACEIT is done, each team gets a private voice
     // channel in the Arena category and its players are dragged in; at the end everyone goes back
     // to the Queue. ARENA_ENABLED=false turns it off. ARENA_HUB_ID is the "Arena Queue" hub (the

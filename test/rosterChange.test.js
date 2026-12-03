@@ -13,7 +13,6 @@ import {
   rosterFaceitExpectations,
   checkFaceitRoster,
   duplicatePlayerLines,
-  rosterReminderDue,
   parseDiscordId,
   planRosterOps,
   rosterSlots,
@@ -261,18 +260,4 @@ test('FACEIT check: who should be on, off, and lead the FACEIT team', () => {
 
 test('duplicate player lines', () => {
   assert.deepEqual(duplicatePlayerLines([{ teamName: 'Beta', label: 'Sub 1', alias: 'b6', matchedOn: ['SteamID64', 'FACEIT'] }]), ['• **Beta** · Sub 1 (b6) · same SteamID64 and FACEIT']);
-});
-
-test('reminders: every few hours up to a limit, and once when the match is close', () => {
-  const now = Date.UTC(2026, 10, 12, 18);
-  const hoursAgo = (hours) => new Date(now - hours * 3600 * 1000).toISOString();
-  const record = { adminMessageId: 'm1', createdAt: hoursAgo(1) };
-  assert.equal(rosterReminderDue(record, { now }), null);
-  assert.equal(rosterReminderDue({ ...record, createdAt: hoursAgo(3) }, { now }), 'late');
-  assert.equal(rosterReminderDue({ ...record, createdAt: hoursAgo(9), lastRemindedAt: hoursAgo(1), reminderCount: 1 }, { now }), null);
-  assert.equal(rosterReminderDue({ ...record, createdAt: hoursAgo(20), lastRemindedAt: hoursAgo(5), reminderCount: 4 }, { now }), null, 'stops after the limit');
-  assert.equal(rosterReminderDue(record, { now, nextMatchMs: now + 90 * 60 * 1000 }), 'soon');
-  assert.equal(rosterReminderDue({ ...record, soonRemindedAt: hoursAgo(0.5) }, { now, nextMatchMs: now + 60 * 60 * 1000 }), null);
-  assert.equal(rosterReminderDue({ ...record, createdAt: hoursAgo(5), doneAt: hoursAgo(1) }, { now }), null);
-  assert.equal(rosterReminderDue({ ...record, createdAt: hoursAgo(5), undoneAt: hoursAgo(1) }, { now }), null);
 });
