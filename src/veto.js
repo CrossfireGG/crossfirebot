@@ -3,7 +3,10 @@
 // captains, the map pool), the reminders before a match and starting each veto on time.
 // The rules and the text of the message are in src/vetoEngine.js.
 //
-// createVetoBot({ client, config, faceit, deps }) returns what src/index.js calls:
+// Every save of a veto also goes to the website through vetoPublisher (src/vetoPublisher.js),
+// when one is given.
+//
+// createVetoBot({ client, config, faceit, deps, vetoPublisher }) returns what src/index.js calls:
 //   handleAdmin(interaction)        /cf veto
 //   handleChoice(interaction, kind) a team button: first | server | map | side
 //   handleStaffChoice(interaction)  staff confirmed "choose for <team>"
@@ -15,7 +18,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 
 import { derivePlayoffSeedMap } from './playoffSeeds.js';
-import { appendAuditLog, getStoredMatch, getVeto, listSchedules, listTeamMappings, listVetoes, saveVeto, saveVetoSettings } from './store.js';
+import { appendAuditLog, getStoredMatch, getVeto, listSchedules, listTeamMappings, listVetoes, saveVeto as storeVeto, saveVetoSettings } from './store.js';
 import {
   applyServerBan,
   applyVetoAction,
@@ -39,7 +42,15 @@ import {
   vetoTurnText
 } from './vetoEngine.js';
 
-export function createVetoBot({ client, config, faceit, deps }) {
+export function createVetoBot({ client, config, faceit, deps, vetoPublisher = null }) {
+  // Saves the veto, then sends it to the website in the background (the publisher never throws and
+  // skips saves that change nothing the site shows). Every save below goes through here.
+  async function saveVeto(veto, expectedVersion = null) {
+    const saved = await storeVeto(veto, expectedVersion);
+    vetoPublisher?.publish(saved);
+    return saved;
+  }
+
   const {
     EMBED_COLORS,
     canUseBotAdminCommand,
@@ -753,6 +764,8 @@ export function createVetoBot({ client, config, faceit, deps }) {
   // match, and starting each playoff veto on time.
   async function tick(now = Date.now()) {
     await recoverVetoTimers().catch((error) => console.error('Veto timer recovery failed:', error));
+    // Vetoes the website missed while it was down (sent in the background).
+    vetoPublisher?.retryFailed();
     // Playoff vetoes: teams are pinged VETO_NOTICE_MINUTES (60) before match time that the veto
     // happens in their match room, and the veto starts VETO_START_MINUTES (20) before match time.
     const noticeMs = config.vetoNoticeMinutes * 60 * 1000;

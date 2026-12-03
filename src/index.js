@@ -317,12 +317,14 @@ import {
   weekKeys
 } from './availability.js';
 import { createWebsitePublisher } from './websitePublisher.js';
+import { createVetoPublisher } from './vetoPublisher.js';
 import { buildMainStreamSheetRow, buildScheduleSheetRow, buildStreamLinkSheetRow, createScheduleSheet } from './scheduleSheet.js';
 import { isAuthorizedStaffMember, parseForceDirective } from './operationsPolicy.js';
 import { installDiscordContentGuard, splitDiscordContent } from './discordLimits.js';
 
 const config = getConfig();
 const websitePublisher = createWebsitePublisher(config);
+const vetoPublisher = createVetoPublisher(config, { getStoredMatch });
 const scheduleSheet = createScheduleSheet(config);
 const lockPath = path.resolve('bot.lock');
 claimSingleInstance(lockPath);
@@ -529,7 +531,8 @@ const vetoBot = createVetoBot({
     teamMappingScope,
     truncateDiscordMessage,
     upsertMatchIntroMessage
-  }
+  },
+  vetoPublisher
 });
 // Playoff bracket picks from the website (src/picks.js): /picks, lock reminders, standings.
 const picks = createPicks({ client, config, finishedGames: countFinishedPlayoffGames });
@@ -570,6 +573,9 @@ client.once(Events.ClientReady, async () => {
     });
   }
   console.log(`Website publisher: ${websitePublisher.mode}${config.websiteEndpoint ? ` -> ${config.websiteEndpoint}` : ' (set WEBSITE_ENDPOINT to publish approvals)'}`);
+  console.log(`Veto website: ${vetoPublisher.mode === 'http' ? `sending each veto to ${vetoPublisher.endpoint}` : 'off (set VETO_WEBSITE_ENDPOINT to send vetoes to the website)'}`);
+  // The site catches up on every veto the bot has (in the background).
+  listVetoes().then((vetoes) => vetoPublisher.publishAll(vetoes)).catch((error) => console.error('Veto website catch-up failed:', error));
   console.log(`Schedule sheet: ${scheduleSheet.mode}${config.scheduleSheetWebhookUrl ? '' : ' (set SCHEDULE_SHEET_WEBHOOK_URL to log schedules to Google Sheets)'}`);
   await auditStreamChannelPermissions().catch((error) => console.error('Stream channel audit failed:', error));
   await recoverStreamRequestsOnStartup().catch((error) => console.error('Stream request recovery failed:', error));

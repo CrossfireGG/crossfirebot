@@ -41,6 +41,16 @@ export function getConfig() {
     throw new Error('CROSSFIREBOT_API_KEY or WEBSITE_API_KEY is required when WEBSITE_ENDPOINT is set');
   }
 
+  // Playoff vetoes sent to the website as they happen (src/vetoPublisher.js). Empty = not sent.
+  const vetoWebsiteEndpoint = process.env.VETO_WEBSITE_ENDPOINT?.trim() || '';
+  const vetoWebsiteApiKey = process.env.VETO_WEBSITE_API_KEY?.trim() || websiteApiKey;
+  if (vetoWebsiteEndpoint && !/^https?:\/\//i.test(vetoWebsiteEndpoint)) {
+    throw new Error('VETO_WEBSITE_ENDPOINT must be an http(s) URL');
+  }
+  if (vetoWebsiteEndpoint && !vetoWebsiteApiKey) {
+    throw new Error('VETO_WEBSITE_API_KEY (or CROSSFIREBOT_API_KEY) is required when VETO_WEBSITE_ENDPOINT is set');
+  }
+
   // Bracket picks read the same website as the caster streams (public endpoints, no key).
   let picksBaseUrl = process.env.PICKS_BASE_URL?.trim().replace(/\/+$/, '') || '';
   if (!picksBaseUrl && websiteEndpoint) picksBaseUrl = new URL(websiteEndpoint).origin;
@@ -307,6 +317,10 @@ export function getConfig() {
     websiteApiKey: websiteApiKey || null,
     websiteTimeoutSeconds: Math.max(1, Number(process.env.WEBSITE_TIMEOUT_SECONDS || 10) || 10),
     websiteMaxAttempts: Math.max(1, Number(process.env.WEBSITE_MAX_ATTEMPTS || 3) || 3),
+    // Playoff vetoes to the website (src/vetoPublisher.js). Empty endpoint = not sent. Uses the
+    // WEBSITE_TIMEOUT_SECONDS and WEBSITE_MAX_ATTEMPTS above.
+    vetoWebsiteEndpoint: vetoWebsiteEndpoint || null,
+    vetoWebsiteApiKey: vetoWebsiteApiKey || null,
     // Google Sheet schedule log through an Apps Script web app. Empty URL = log-only mode.
     // Playoff bracket picks (src/picks.js): /picks, lock reminders, the "locked" post and standings
     // posts, all read from the website. PICKS_ENABLED=false turns the scheduled posts off.

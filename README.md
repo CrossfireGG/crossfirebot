@@ -327,7 +327,7 @@ For a season rollover, assign a brand-new `TEAM_MAPPING_SEASON_ID`, set `CREATE_
 
 Authorized staff can submit a schedule inside a match room without team confirmation. Normal scheduling is `!schedule November 3 8 PM ET`. To bypass the configured window, a reason is mandatory: `!schedule November 11 9 PM ET --force production conflict`. Every staff submission is sent to the internal Discord with **Admin approve** and **Admin deny** buttons; the channel is marked yellow and Google Sheets is updated only after approval.
 
-Veto setup requires the playoff championship ID in `PLAYOFF_SOURCE_IDS`, exactly seven maps in `VETO_MAP_POOL`, and seeds, which are worked out from the FACEIT playoff bracket (Upper Bracket Round 1) unless `VETO_SEEDS` or `/cf veto action:seeds` sets them. The FACEIT Open API match payload does not provide a verified tournament seed, so the bot never substitutes Elo, standings, or bracket position. `/cf veto action:seeds` stores a persistent per-match override; for the Grand Final, also set `advantage_team` to the actual upper-bracket winner (or configure `VETO_ADVANTAGE_TEAM`). `/cf veto action:start|inspect|reset|cancel` manages a linked playoff room. BO3 uses ban, ban, pick, pick, ban, ban, decider. Grand Final uses two bans and four picks; the remaining map is awarded to the explicitly configured upper-bracket winner for a 1-0 start and is not played. Veto output is Discord-only and must be entered into FACEIT by staff.
+Veto setup requires the playoff championship ID in `PLAYOFF_SOURCE_IDS`, exactly seven maps in `VETO_MAP_POOL`, and seeds, which are worked out from the FACEIT playoff bracket (Upper Bracket Round 1) unless `VETO_SEEDS` or `/cf veto action:seeds` sets them. The FACEIT Open API match payload does not provide a verified tournament seed, so the bot never substitutes Elo, standings, or bracket position. `/cf veto action:seeds` stores a persistent per-match override; for the Grand Final, also set `advantage_team` to the actual upper-bracket winner (or configure `VETO_ADVANTAGE_TEAM`). `/cf veto action:start|inspect|reset|cancel` manages a linked playoff room. BO3 uses ban, ban, pick, pick, ban, ban, decider. Grand Final uses two bans and four picks; the remaining map is awarded to the explicitly configured upper-bracket winner for a 1-0 start and is not played. Staff must enter the veto result into FACEIT by hand (the bot can also send it to the website: `VETO_WEBSITE_ENDPOINT`).
 
 Streamers use `/request stream`. Typing the old `!request` gets a reply pointing to `/request stream`. Requests require only a FACEIT matchroom link, a Twitch/YouTube/Kick channel URL, and an X/Twitter profile URL. Any number of casters may be approved for the same match. The bot reads the matchup and schedule from FACEIT, prevents duplicate active requests from the same caster, and gives the requester a one-click cancel button. Valid FACEIT links are grouped by match ID and checked every `STREAM_SCHEDULE_CHECK_MINUTES` (15-30 minutes); newly posted schedules, reschedules, removed schedules, cancellations, and completion update every active request. A schedule change is sent only to the casters who requested that match (pending or approved), by DM or, if their DMs are closed, in the channel they requested from. Tournament Ops are not pinged; the staff card is edited in place to show the new time. Invalid links remain reviewable but are clearly marked as ineligible for grouping, automatic schedule monitoring, and connection delivery. `STREAM_REQUEST_CHANNEL_ID` receives race-safe Approve/Deny controls, and FACEIT is refreshed immediately before approval.
 
@@ -636,8 +636,81 @@ Runs in the match room for playoff matches (Rules 3.4); staff enter the result i
 - **Stand-in captain** (only with `VETO_CAPTAIN_ONLY=true`): `/cf veto action:standin user:@player` in the match room lets a player with that team's role act as captain for this match only (run it again to remove them; without `user:` it lists them). The team mapping is not changed.
 - **Result:** when the veto finishes, the result (maps, sides) is posted in the staff channel and in the match room pinging both teams. Teams don't ban servers. Main stream crews get the maps in the match stats (prep) channel, not on the Schedule post. The caster prep pack shows the sides and knife round.
 - **Staff:** the veto message has **Staff: Pause / Resume**, **Staff: Undo last step** and **Staff: Reset** buttons (reset asks first; Undo stays on a finished veto). `/cf veto action:` has `start` (also resumes a paused veto), `pause`, `resume`, `undo`, `reset`, `standin`, `inspect`, `cancel`, `seeds` and `maps` (`/cf veto action:maps maps:Dust2 Mirage Nuke Ancient Inferno Anubis Cache` sets the seven-map pool for every veto and replaces `VETO_MAP_POOL`; without `maps:` it shows the pool). While paused the clock is stopped and nobody can choose; on resume the team gets the full time again.
+- **Website:** with `VETO_WEBSITE_ENDPOINT` set, every change to a veto (start, each ban, pick, side and server ban, pause, resume, a timed-out turn, undo, reset, cancel, the result) is sent to the website as it happens (src/vetoPublisher.js). If the site is down, the veto in Discord carries on and the bot sends the newest state again once a minute until the site takes it. At startup it sends every veto it has, so the site catches up on anything it missed. Empty = not sent. See "Veto website contract" below.
 
 `node tools/veto-sim.js` opens a local page (http://localhost:3210) that runs the bot's real veto code (src/veto.js) against a pretend Discord: a match room and the veto staff channel with every message, edit, delete and ping the bot would make, buttons you click as either team's captain or player, staff, or someone on neither team, `/cf veto` and `/crossfire veto`, and a clock you move forward to see the reminders and the automatic start. It has its own data file in a temp folder, so the bot's data is never touched. Restart it after changing the veto code.
+
+### Veto website contract
+
+Each veto change is one request:
+
+```
+POST {VETO_WEBSITE_ENDPOINT}            e.g. https://www.crossfire.to/api/vetoes
+Authorization: Bearer {VETO_WEBSITE_API_KEY, or CROSSFIREBOT_API_KEY}
+Content-Type: application/json
+Idempotency-Key: veto-{match_id}-{veto_version}
+```
+
+The body is always the whole veto as it stands (not just the last step), so the site only ever has to keep the latest one:
+
+```json
+{
+  "version": 1,
+  "source": "crossfirebot",
+  "type": "veto",
+  "match_id": "1-0000...",
+  "veto_version": 14,
+  "status": "complete",
+  "paused": false,
+  "match": {
+    "faceit_match_id": "1-0000...",
+    "faceit_url": "https://www.faceit.com/en/cs2/room/1-0000...",
+    "round": "Upper Bracket Semifinal",
+    "team_a": "Alpha",
+    "team_b": "Bravo",
+    "scheduled_at": "2026-12-05T20:00:00.000Z"
+  },
+  "format": "bo3",
+  "best_of": 3,
+  "seeds": { "team_a": 1, "team_b": 4 },
+  "higher_seed": "team_a",
+  "advantage_team": null,
+  "map_pool": ["Ancient", "Anubis", "Dust2", "Inferno", "Mirage", "Nuke", "Train"],
+  "first_action_team": "team_a",
+  "current_turn": null,
+  "steps": [
+    { "number": 1, "team": "team_a", "team_name": "Alpha", "action": "ban", "map": "Ancient", "side_chosen_by": null, "side_chosen": null },
+    { "number": 2, "team": "team_b", "team_name": "Bravo", "action": "ban", "map": "Anubis", "side_chosen_by": null, "side_chosen": null },
+    { "number": 3, "team": "team_a", "team_name": "Alpha", "action": "pick", "map": "Mirage", "side_chosen_by": "team_b", "side_chosen": "CT" },
+    { "number": 4, "team": "team_b", "team_name": "Bravo", "action": "pick", "map": "Nuke", "side_chosen_by": "team_a", "side_chosen": "T" },
+    { "number": 5, "team": "team_a", "team_name": "Alpha", "action": "ban", "map": "Dust2", "side_chosen_by": null, "side_chosen": null },
+    { "number": 6, "team": "team_b", "team_name": "Bravo", "action": "ban", "map": "Train", "side_chosen_by": null, "side_chosen": null }
+  ],
+  "server_bans": [],
+  "server": null,
+  "result": {
+    "maps": [
+      { "order": 1, "map": "Mirage", "picked_by": "team_a", "decider": false, "starting_sides": { "team_b": "CT", "team_a": "T" } },
+      { "order": 2, "map": "Nuke", "picked_by": "team_b", "decider": false, "starting_sides": { "team_a": "T", "team_b": "CT" } },
+      { "order": 3, "map": "Inferno", "picked_by": null, "decider": true, "starting_sides": null }
+    ],
+    "awarded_map": null,
+    "starting_score": "0-0"
+  },
+  "started_at": "2026-12-05T19:40:00.000Z",
+  "completed_at": "2026-12-05T19:52:31.000Z",
+  "sent_at": "2026-12-05T19:52:31.500Z"
+}
+```
+
+- **Keep one veto per `match_id`, and only take a payload whose `veto_version` is higher than the one you have.** Each veto's updates are sent in order, but the catch-up at startup and the retries can send one the site already has.
+- `status`: `in_progress` (live), `complete`, `reset` (staff threw it away; a new veto for the same match follows straight away, with `steps` empty again) or `canceled` (no veto for this match: hide it). An undo can take a `complete` veto back to `in_progress`.
+- `current_turn` is set while `in_progress`: `{ team, team_name, action, map, deadline_at, timed_out }`. `action` is `first` (the higher seed chooses who acts first), `ban`, `pick`, `side` (choose a starting side on `map`) or `server` (ban a server location). `deadline_at` is when the turn's time runs out (null while paused). `timed_out` means the time ran out and staff are deciding.
+- `steps` are the map bans and picks so far, in order. A pick gets `side_chosen_by` and `side_chosen` (the side that team starts on, `CT` or `T`) once it is chosen.
+- `result` is only set once `complete`: the maps in play order. A decider has no starting sides (knife round). Grand Final (`format: bo5_advantage`, `best_of: 5`): four picked maps, `awarded_map` is the left-over map given to `advantage_team` and not played, and `starting_score` is like `"1-0 Alpha"`.
+- `team` fields are `team_a` or `team_b` (the order of `match.team_a` / `match.team_b`); `team_name` is there too so the site doesn't need to look it up.
+- Vetoes that never started are not sent. Nothing about Discord users is sent.
+- Reply `2xx`. `5xx`, `429` and timeouts are tried again (`WEBSITE_MAX_ATTEMPTS`, then once a minute); any other `4xx` is logged and not tried again (the next change to the veto is sent as usual).
 
 ## Playoff bracket picks (`/picks`)
 
