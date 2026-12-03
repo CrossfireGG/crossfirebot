@@ -117,7 +117,6 @@ import {
   createRosterChange,
   saveRosterChange,
   getRosterChange,
-  listOpenRosterChanges,
   listArenaLinks,
   getReactionRoleMessages
 } from './store.js';
@@ -256,8 +255,7 @@ import {
   rosterUndoPlan,
   rosterFaceitExpectations,
   checkFaceitRoster,
-  duplicatePlayerLines,
-  rosterReminderDue
+  duplicatePlayerLines
 } from './rosterChange.js';
 import {
   ARENA_APPEAL_TYPES,
@@ -731,6 +729,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('crew_stream:')) {
       await handleCrewStreamSelect(interaction);
+      return;
+    }
+    if (interaction.isButton() && (interaction.customId.startsWith('crew_remove:') || interaction.customId.startsWith('crew_remove_yes:') || interaction.customId === 'crew_remove_no')) {
+      await handleCrewRemoveButton(interaction);
       return;
     }
     if (interaction.isButton() && /^crew_import(_cancel)?(:|$)/.test(interaction.customId)) {
@@ -5196,7 +5198,10 @@ function mainStreamUrlFor(coverage) {
   return coverage?.streamUrl || config.mainStreamUrls[0] || null;
 }
 
-// The controls on the `/cf mainstream` reply: which official stream it is on, and the crew form.
+// The controls under the Schedule post and on the `/cf mainstream` reply: which official stream it
+// is on, the crew form, and taking the match off the main stream. Staff only (each handler checks).
+const SCHEDULE_POST_CONTROLS = 1;
+
 function mainStreamControls(coverage) {
   const rows = [];
   const selected = mainStreamUrlFor(coverage);
@@ -5217,8 +5222,46 @@ function mainStreamControls(coverage) {
     .setCustomId(`crew_open:${coverage.matchId}`)
     .setLabel(edit ? 'Edit production crew' : 'Add production crew')
     .setEmoji('🎬')
-    .setStyle(edit ? ButtonStyle.Secondary : ButtonStyle.Primary)));
+    .setStyle(edit ? ButtonStyle.Secondary : ButtonStyle.Primary),
+  new ButtonBuilder()
+    .setCustomId(`crew_remove:${coverage.matchId}`)
+    .setLabel('Take off main stream')
+    .setStyle(ButtonStyle.Danger)));
   return rows;
+}
+
+// "Take off main stream": asks first, then does what `/cf mainstream remove:True` does.
+async function handleCrewRemoveButton(interaction) {
+  if (interaction.customId === 'crew_remove_no') {
+    await interaction.update({ content: 'Left on the main stream.', components: [] });
+    return;
+  }
+  if (!canManageStreamRequests(interaction.member)) {
+    await interaction.reply({ content: 'Only admins/stream staff can take a match off the main stream.', ephemeral: true });
+    return;
+  }
+  const confirmed = interaction.customId.startsWith('crew_remove_yes:');
+  const matchId = interaction.customId.slice(interaction.customId.indexOf(':') + 1);
+  const coverage = await getMainStreamCoverage(matchId);
+  if (!coverage) {
+    const gone = { content: 'That match is not on the main stream anymore.', components: [] };
+    await (confirmed ? interaction.update(gone) : interaction.reply({ ...gone, ephemeral: true }));
+    return;
+  }
+  if (!confirmed) {
+    await interaction.reply({
+      content: `Take **${coverage.matchup}** off the main stream? The Schedule post is deleted and the crew, the teams and the Social Media team are told.`,
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`crew_remove_yes:${matchId}`).setLabel('Yes, take it off').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('crew_remove_no').setLabel('Never mind').setStyle(ButtonStyle.Secondary)
+      )],
+      ephemeral: true
+    });
+    return;
+  }
+  await interaction.update({ content: `Taking **${coverage.matchup}** off the main stream…`, components: [] });
+  const lines = await removeMainStreamCoverage(coverage, interaction.user.id);
+  await interaction.editReply({ content: lines.filter(Boolean).join('\n').slice(0, 2000), allowedMentions: { parse: [] } });
 }
 
 // The stream dropdown: saves the pick and updates the schedule post and the teams' notice if they
@@ -5471,14 +5514,15 @@ async function publishMainStreamSchedulePost(coverage, { editOnly = false } = {}
   const scheduleIso = await approvedScheduleIso(coverage.matchId);
   const content = mainStreamSchedulePostContent(coverage, scheduleIso);
   // What the post says now, so the change watcher can tell when it has gone stale.
-  const posted = { schedulePostContent: content, schedulePostIso: scheduleIso || null };
+  const posted = { schedulePostContent: content, schedulePostIso: scheduleIso || null, schedulePostControls: SCHEDULE_POST_CONTROLS };
+  const components = mainStreamControls(coverage);
   const pings = { parse: [], users: crewUserIds(coverage.crew) };
   try {
     const existing = coverage.scheduleMessageId && coverage.scheduleChannelId === channel.id
       ? await channel.messages.fetch(coverage.scheduleMessageId).catch(() => null)
       : null;
     if (existing) {
-      await existing.edit({ content, allowedMentions: { parse: [] } });
+      await existing.edit({ content, components, allowedMentions: { parse: [] } });
       // Editing a message never notifies anyone, so people added since the last ping get a short ping.
       const pinged = new Set(coverage.schedulePingedUserIds || crewUserIds(coverage.crew));
       const added = crewUserIds(coverage.crew).filter((id) => !pinged.has(id));
@@ -5496,7 +5540,7 @@ async function publishMainStreamSchedulePost(coverage, { editOnly = false } = {}
       await saveMainStreamCoverage(coverage.matchId, posted);
       return { ok: false, line: 'The schedule post is gone, so it was not updated.' };
     }
-    const message = await channel.send({ content, allowedMentions: pings });
+    const message = await channel.send({ content, components, allowedMentions: pings });
     const saved = await saveMainStreamCoverage(coverage.matchId, { ...posted, scheduleChannelId: channel.id, scheduleMessageId: message.id, schedulePingedUserIds: crewUserIds(coverage.crew), crewDmedUserIds: coverage.crewDmedUserIds || [] });
     const dmLine = await dmNewCrewMembers(saved, { postUrl: message.url, scheduleIso });
     return { ok: true, url: message.url, line: [`📅 Posted the match in <#${channel.id}> and pinged the crew: ${message.url}`, dmLine].filter(Boolean).join('\n') };
@@ -5876,7 +5920,12 @@ async function refreshStreamRequestStaffMessage(request) {
   }).catch(() => null);
 }
 
+// While a match is on the main stream its community casters get no IP: no prompt, no DM, nothing
+// saved for them. (The official Twitch link is not an IP and can still be sent.)
+const NO_CASTER_IP_ON_MAIN_STREAM = 'This match is on the main stream, so community casters do not get an IP. For the main stream\'s own IP use the **Main Stream Connection Needed** prompt or `!sendip FACEIT_MATCHROOM_LINK main IP:PORT`.';
+
 async function sendStreamDeliveryPrompt(matchId, force = false) {
+  if (await getMainStreamCoverage(matchId)) return false;
   const channel = ipChannelId()
     ? await client.channels.fetch(ipChannelId()).catch(() => null)
     : null;
@@ -5888,19 +5937,14 @@ async function sendStreamDeliveryPrompt(matchId, force = false) {
   if (!requests?.length) return false;
   const match = await faceit.getMatch(matchId).catch(() => null);
   const matchup = match ? `${match.teamA} vs ${match.teamB}` : requests[0].matchup;
-  // On a main stream match this is only the community casters' IP; the crew's has its own prompt.
-  const onMainStream = Boolean(await getMainStreamCoverage(matchId));
   let message;
   try {
     message = await channel.send({
     content: getStaffMentions(channel.guild),
     embeds: [new EmbedBuilder()
       .setColor(EMBED_COLORS.warning)
-      .setTitle(onMainStream ? 'Caster Connection Needed (community casters)' : 'Caster Connection Needed')
-      .setDescription([
-        `**${matchup}** is scheduled now. Submit either the FACEIT CSTV connect command or the official CROSSFIRE Twitch link. It will be DMed only to approved casters for this match.`,
-        onMainStream ? 'This match is also on the main stream. Enter the **community casters\'** IP here; the main stream\'s IP goes in its own **Main Stream Connection Needed** prompt.' : null
-      ].filter(Boolean).join('\n\n'))
+      .setTitle('Caster Connection Needed')
+      .setDescription(`**${matchup}** is scheduled now. Submit either the FACEIT CSTV connect command or the official CROSSFIRE Twitch link. It will be DMed only to approved casters for this match.`)
       .addFields({ name: 'FACEIT Matchroom', value: requests[0].faceitUrl || `Match ${matchId}` })
       .setTimestamp()],
     components: [new ActionRowBuilder().addComponents(
@@ -5930,6 +5974,10 @@ async function handleStreamDeliveryOpen(interaction) {
   // Main stream prompts posted before the main stream had its own IP used the `cstv` button.
   const type = buttonType === 'cstv' && interaction.message?.embeds?.[0]?.title === 'Main Stream Connection Needed' ? 'main' : buttonType;
   const address = type === 'cstv' || type === 'main';
+  if (type === 'cstv' && await getMainStreamCoverage(matchId)) {
+    await interaction.reply({ content: NO_CASTER_IP_ON_MAIN_STREAM, ephemeral: true });
+    return;
+  }
   const modal = new ModalBuilder()
     .setCustomId(`stream_delivery_submit:${type}:${matchId}`)
     .setTitle(type === 'main' ? 'Main Stream CSTV Connect' : address ? 'Submit CSTV Connect' : 'Submit Twitch Link')
@@ -5977,6 +6025,10 @@ async function handleStreamDeliverySubmit(interaction) {
     return;
   }
   const result = await deliverStreamConnection(matchId, type, delivery.value, interaction.user.id);
+  if (result.blocked) {
+    await interaction.editReply(NO_CASTER_IP_ON_MAIN_STREAM);
+    return;
+  }
   await interaction.message?.edit({ components: [] }).catch(() => null);
   await interaction.editReply([
     `Sent the ${type === 'cstv' ? 'CSTV connect' : 'Twitch link'} to ${result.delivered}/${result.casterCount} approved caster(s).`,
@@ -6007,6 +6059,10 @@ function cstvPasswordNote(delivery) {
 // caster, including casters whose FACEIT link could not be verified at submit time
 // and casters whose website publish is still failing.
 async function deliverStreamConnection(matchId, type, value, actorId) {
+  if (type !== 'twitch' && await getMainStreamCoverage(matchId)) {
+    await appendAuditLog({ type: 'stream_connection_blocked_main_stream', actorId, matchId }).catch(() => null);
+    return { blocked: true, delivered: 0, casterCount: 0, requests: [], requestIpPosted: false, failedCasterIds: [] };
+  }
   const { requests, recipients } = selectConnectionRecipients(await listStreamRequests(), matchId);
   let delivered = 0;
   const deliveryByCaster = new Map();
@@ -6027,7 +6083,6 @@ async function deliverStreamConnection(matchId, type, value, actorId) {
   const failedCasterIds = [...deliveryByCaster].filter(([, sent]) => !sent).map(([casterId]) => casterId);
   await appendAuditLog({ type: 'stream_connection_delivered', actorId, matchId, delivered, requestCount: requests.length, failedCasterIds });
   // The official Twitch link is not connection details, so only CSTV/custom go to #request-ip.
-  // This is the community casters' IP only; the main stream's is entered separately.
   let requestIpPosted = false;
   if (type !== 'twitch') {
     await saveMatchConnection(matchId, { type, value, sentAt: new Date().toISOString(), sentBy: actorId });
@@ -6099,8 +6154,18 @@ async function startMainStreamCoverage({ matchId, faceitUrl: givenUrl = null, st
     lines.push(`Staff will be asked for it in <#${ipChannelId()}> at match time. To send it sooner: \`!sendip FACEIT_MATCHROOM_LINK main IP:PORT\`.`);
     lines.push(`It will be posted in <#${config.requestIpChannelId}> as soon as it is entered.`);
   }
-  if (selectConnectionRecipients(await listStreamRequests(), matchId).recipients.length) {
-    lines.push('🎙️ This match has approved community casters. They keep their own IP from the caster prompt; it is never posted for the crew.');
+  const casterRequests = selectConnectionRecipients(await listStreamRequests(), matchId).requests;
+  if (casterRequests.length) {
+    // An open caster prompt loses its buttons; it comes back if the match is taken off the main stream.
+    const prompted = casterRequests.filter((request) => request.deliveryPromptMessageId && !request.deliverySentAt);
+    await disableStreamDeliveryPrompts(prompted).catch(() => null);
+    for (const request of prompted) {
+      await updateStreamRequest(request.id, { deliveryPromptSentAt: null, deliveryPromptMessageId: null }, STREAM_CONNECTION_STATUSES);
+    }
+    const alreadySent = casterRequests.some((request) => request.deliverySentAt && request.deliveryType !== 'twitch');
+    lines.push(alreadySent
+      ? '🎙️ ⚠️ This match has approved community casters and an IP was already DMed to them before it went on the main stream. No further IP will go to them.'
+      : '🎙️ This match has approved community casters. They will not get an IP while it is on the main stream.');
   }
   lines.push(await postMainStreamCoverageNotice(coverage, { stored }));
   return { coverage, lines };
@@ -6239,7 +6304,7 @@ async function removeMainStreamCoverage(coverage, actorId) {
       const deleted = await message.delete().then(() => true).catch(() => false);
       if (!deleted) {
         const original = message.content.replace(/^❌ \*\*CANCELLED: no longer on the main stream\*\*\n\n/, '');
-        await message.edit({ content: `❌ **CANCELLED: no longer on the main stream**\n\n${original}`.slice(0, 2000), allowedMentions: { parse: [] } }).catch(() => null);
+        await message.edit({ content: `❌ **CANCELLED: no longer on the main stream**\n\n${original}`.slice(0, 2000), components: [], allowedMentions: { parse: [] } }).catch(() => null);
       }
       if (crewIds.length) {
         await channel.send({
@@ -6377,6 +6442,7 @@ function failedDmLine(casterIds) {
 async function sendSavedConnectionToNewCaster(request) {
   const roomId = requestRoomId(request);
   if (!roomId || request.deliverySentAt || request.terminalNotifiedAt) return null;
+  if (await getMainStreamCoverage(roomId)) return 'This match is on the main stream, so no IP is sent to the caster.';
   const connection = await getMatchConnection(roomId);
   if (!connection?.value) return null;
   const sent = await dmStreamRequester(request, buildConnectionDm({ matchup: request.matchup, type: connection.type, value: connection.value }));
@@ -6397,13 +6463,17 @@ async function handleSendIp(message, content) {
     await message.reply('Only authorized staff can send caster connection details.');
     return;
   }
-  // `!sendip <link> [main|community] [IP:PORT or instructions]`. A match on the main stream with
-  // community casters has two different IPs; without `main` or `community` the bot picks (sendIpTarget).
+  // `!sendip <link> [main|community] [IP:PORT or instructions]`. On a main stream match the IP is
+  // always the main stream's (sendIpTarget); asking for `community` there is refused.
   const command = parseSendIpCommand(content);
   const parsed = parseFaceitMatchRoomLink(command.faceitUrl);
   const coverage = parsed ? await getMainStreamCoverage(parsed.matchId) : null;
   const casterCount = parsed ? selectConnectionRecipients(await listStreamRequests(), parsed.matchId).recipients.length : 0;
   const target = sendIpTarget({ requested: command.target, onMainStream: Boolean(coverage), casterCount });
+  if (coverage && target === 'community') {
+    await message.reply(NO_CASTER_IP_ON_MAIN_STREAM);
+    return;
+  }
   if (parsed && !command.deliveryText) {
     if (target === 'main') {
       const claimed = coverage ? await claimMainStreamDeliveryPrompt(parsed.matchId, true) : null;
@@ -6438,17 +6508,16 @@ async function handleSendIp(message, content) {
   }
   const result = await deliverStreamConnection(parsed.matchId, delivery.address ? 'cstv' : 'custom', delivery.value, message.author.id);
   const postedLine = `${result.requestIpPosted ? ` Posted in <#${config.requestIpChannelId}>.` : ''}${passwordNote ? ` ${passwordNote}` : ''}`;
-  const mainStreamLine = coverage ? 'This match is also on the main stream; its IP is separate: `!sendip FACEIT_MATCHROOM_LINK main IP:PORT`.' : null;
   if (!result.requests.length) {
     await message.channel.send({
-      content: [`No approved caster requests were found for that FACEIT matchroom. Saved as the community casters' IP, so casters approved later get it.${postedLine}`, mainStreamLine].filter(Boolean).join(' '),
+      content: `No approved caster requests were found for that FACEIT matchroom. Saved as the community casters' IP, so casters approved later get it.${postedLine}`,
       allowedMentions: { parse: [] }
     }).catch(() => null);
     return;
   }
   await disableStreamDeliveryPrompts(result.requests);
   await message.channel.send({
-    content: [`Sent the community casters' connection details to ${result.delivered}/${result.casterCount} approved caster(s).${postedLine}`, failedDmLine(result.failedCasterIds), mainStreamLine].filter(Boolean).join(' '),
+    content: [`Sent the community casters' connection details to ${result.delivered}/${result.casterCount} approved caster(s).${postedLine}`, failedDmLine(result.failedCasterIds)].filter(Boolean).join(' '),
     allowedMentions: { parse: [] }
   }).catch(() => null);
 }
@@ -9262,47 +9331,6 @@ async function handleRosterDone(interaction) {
   }
 }
 
-// Every 10 minutes: roster changes not marked "Done on FACEIT" get a reminder (a reply to the admin
-// post, pinging the admin handling the ticket, else the roster change roles).
-let lastRosterReminderCheckAt = 0;
-async function remindRosterChanges(now = Date.now()) {
-  if (now - lastRosterReminderCheckAt < 10 * 60 * 1000) return;
-  lastRosterReminderCheckAt = now;
-  for (const record of await listOpenRosterChanges()) {
-    const ticket = record.ticketId ? await getTicket(record.ticketId).catch(() => null) : null;
-    const nextMatchMs = Date.parse(ticket?.nextMatchIso || '') || null;
-    const due = rosterReminderDue(record, {
-      now,
-      nextMatchMs,
-      everyHours: config.rosterDoneReminderHours,
-      maxReminders: config.rosterDoneReminderMax,
-      soonMinutes: config.rosterDoneSoonMinutes
-    });
-    if (!due) continue;
-    const message = await rosterAdminMessage(record);
-    if (!message) {
-      // The post was deleted (or Discord is down): give up after a few tries.
-      const misses = Number(record.adminMessageMisses || 0) + 1;
-      await saveRosterChange(record.id, misses >= 3 ? { adminMessageMisses: misses, adminMessageId: null } : { adminMessageMisses: misses }).catch(() => null);
-      continue;
-    }
-    const handler = ticket?.claimedBy || null;
-    const ping = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
-    const asked = Date.parse(record.createdAt || '') || now;
-    const text = due === 'soon'
-      ? `⏰ ${ping} **${record.teamName}** plays <t:${Math.floor(nextMatchMs / 1000)}:R> and this roster change isn't done on FACEIT yet.`
-      : `⏰ ${ping} This roster change for **${record.teamName}** (asked <t:${Math.floor(asked / 1000)}:R>) isn't done on FACEIT yet.`;
-    const sent = await message.reply({
-      content: text,
-      allowedMentions: handler ? { parse: [], users: [handler], repliedUser: false } : { parse: [], roles: config.rosterChangePingRoleIds, repliedUser: false }
-    }).then(() => true).catch(() => false);
-    if (!sent) continue;
-    await saveRosterChange(record.id, due === 'soon'
-      ? { soonRemindedAt: new Date(now).toISOString() }
-      : { lastRemindedAt: new Date(now).toISOString(), reminderCount: Number(record.reminderCount || 0) + 1 }).catch(() => null);
-  }
-}
-
 // --- Streaming applications -------------------------------------------------------------------
 // Every 5 minutes: new rows on the Streaming Application form's response tab are posted in
 // CASTER_APPLICATION_CHANNEL_ID pinging CASTER_APPLICATION_PING_IDS. The last row seen is kept in
@@ -10027,7 +10055,6 @@ async function runStreamOperationsTick(now = Date.now()) {
   await syncSheetResultsAndStats(now).catch((error) => console.error('Sheet results/stats sync failed:', error));
   await postNewCasterApplications(now).catch((error) => console.error('Caster applications failed:', error));
   await syncTicketPriorities(now).catch((error) => console.error('Ticket priorities failed:', error));
-  await remindRosterChanges(now).catch((error) => console.error('Roster change reminders failed:', error));
   await syncCrewAvailability(now).catch((error) => console.error('Crew availability sync failed:', error));
   await sendCrewAvailabilityReminders(now).catch((error) => console.error('Crew availability reminders failed:', error));
   const active = (await listStreamRequests()).filter((request) =>
@@ -12009,7 +12036,7 @@ async function refreshStaleSchedulePosts(now) {
   for (const { coverage, startMs } of await crewBookings()) {
     if (!coverage.scheduleMessageId || now > startMs + SOCIAL_CARD_UNTIL_MS) continue;
     const scheduleIso = await approvedScheduleIso(coverage.matchId);
-    if (mainStreamSchedulePostContent(coverage, scheduleIso) === coverage.schedulePostContent) continue;
+    if (mainStreamSchedulePostContent(coverage, scheduleIso) === coverage.schedulePostContent && coverage.schedulePostControls === SCHEDULE_POST_CONTROLS) continue;
     const timeChanged = coverage.schedulePostContent !== undefined && (coverage.schedulePostIso || null) !== (scheduleIso || null);
     const result = await publishMainStreamSchedulePost(coverage, { editOnly: true });
     if (!result.ok) continue;

@@ -939,11 +939,6 @@ export async function getRosterChange(id) {
   return (await snapshot()).rosterChanges?.[id] || null;
 }
 
-// Changes still waiting for "Done on FACEIT" (not undone).
-export async function listOpenRosterChanges() {
-  return Object.values((await snapshot()).rosterChanges || {}).filter((record) => !record.doneAt && !record.undoneAt);
-}
-
 // Crossfire Arena: which Discord account each FACEIT player is ({ [faceitPlayerId]: link }), and
 // the games that have team voice channels right now ({ [faceitMatchId]: record }).
 export async function listArenaLinks() {
