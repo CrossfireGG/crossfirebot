@@ -1,4 +1,4 @@
-// Playoff bracket picks. The website (crossfiregg.com/picks) holds the brackets and scores them;
+// Playoff bracket picks. The website (crossfire.to/picks) holds the brackets and scores them;
 // the bot only reads its public API and posts to Discord:
 //   /picks                 link, lock time and how many brackets are in (top 3 after the lock)
 //   lock reminders         24 hours, 3 hours and 30 minutes before the lock

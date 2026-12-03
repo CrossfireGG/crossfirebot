@@ -34,15 +34,15 @@ const LOCKS_AT = '2026-11-15T01:00:00.000Z';
 const LOCK_MS = Date.parse(LOCKS_AT);
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
-const links = picksLinks('https://www.crossfiregg.com/');
+const links = picksLinks('https://www.crossfire.to/');
 
 const entry = (name, total, correct, decided, champion = 'EMPIRE', picked = 62) => ({
   userId: `u-${name}`, name, image: null, champion, picked, score: { total, correct, wrong: decided - correct, decided }, updatedAt: LOCKS_AT
 });
 
 test('links, counts and the lock time in ET', () => {
-  assert.equal(links.picks, 'https://www.crossfiregg.com/picks');
-  assert.equal(links.leaderboard, 'https://www.crossfiregg.com/picks/leaderboard');
+  assert.equal(links.picks, 'https://www.crossfire.to/picks');
+  assert.equal(links.leaderboard, 'https://www.crossfire.to/picks/leaderboard');
   assert.equal(picksLinks('https://x.gg', 'abc').entry, 'https://x.gg/picks/abc');
   assert.equal(bracketsInText(1), '1 bracket in');
   assert.equal(bracketsInText(42), '42 brackets in');
@@ -121,7 +121,7 @@ test('the final post names the champion and how many brackets called it', () => 
 
 test('/picks text before and after the lock', () => {
   const before = picksCommandText({ info: { locksAt: LOCKS_AT, locked: false, entries: 7 }, links, eventName: 'Season 7 Playoffs' });
-  assert.match(before, /crossfiregg\.com\/picks\n/);
+  assert.match(before, /crossfire\.to\/picks\n/);
   assert.match(before, /Sat, Nov 14 at 8:00 PM ET/);
   assert.match(before, /7 brackets in/);
   const after = picksCommandText({
@@ -180,7 +180,7 @@ function fakeBot(site, clock, { eventId = 'crossfire-season-7', finishedGames = 
   const client = { channels: { fetch: async (id) => (id === 'picks' ? channel : null) }, guilds: { fetch: async () => null } };
   const config = {
     picksEnabled: true,
-    picksBaseUrl: 'https://www.crossfiregg.com',
+    picksBaseUrl: 'https://www.crossfire.to',
     picksEventId: eventId,
     picksEventName: 'Season 7 Playoffs',
     picksChannelId: 'picks',
@@ -194,11 +194,11 @@ function fakeBot(site, clock, { eventId = 'crossfire-season-7', finishedGames = 
 
 test('the API client: public GET, and 403 not_locked is "not yet"', async () => {
   const site = fakeSite();
-  const api = createPicksApi({ baseUrl: 'https://www.crossfiregg.com', eventId: 'crossfire-season-7', fetchImpl: site.fetch });
+  const api = createPicksApi({ baseUrl: 'https://www.crossfire.to', eventId: 'crossfire-season-7', fetchImpl: site.fetch });
   assert.equal((await api.getInfo()).entries, 3);
   assert.deepEqual(await api.getAll(), { locked: false, locksAt: LOCKS_AT, entries: [] });
-  assert.equal(site.calls[0].url, 'https://www.crossfiregg.com/api/picks/crossfire-season-7');
-  assert.equal(site.calls[1].url, 'https://www.crossfiregg.com/api/picks/crossfire-season-7/all');
+  assert.equal(site.calls[0].url, 'https://www.crossfire.to/api/picks/crossfire-season-7');
+  assert.equal(site.calls[1].url, 'https://www.crossfire.to/api/picks/crossfire-season-7/all');
   assert.equal(site.calls[0].options.headers.Authorization, undefined, 'no API key is sent');
   const flat = createPicksApi({ baseUrl: 'https://x', eventId: 'e', fetchImpl: async () => ({ status: 403, text: async () => JSON.stringify({ code: 'not_locked', locksAt: LOCKS_AT }) }) });
   assert.equal((await flat.getAll()).locksAt, LOCKS_AT);
@@ -212,7 +212,7 @@ test('the info message: the full scoring, as one plain Discord message', () => {
   assert.ok(text.length <= 2000, `fits one Discord message (${text.length})`);
   assert.match(text, /^# 🏆 Season 7 Playoffs Bracket Picks\n/);
   assert.match(text, /\*\*47 brackets in\*\*/);
-  assert.match(text, /<https:\/\/www\.crossfiregg\.com\/picks\/leaderboard>/, 'the link shows no preview card');
+  assert.match(text, /<https:\/\/www\.crossfire\.to\/picks\/leaderboard>/, 'the link shows no preview card');
   assert.match(text, /Round 1 \(16 matches\) +1 +\+1\n/);
   assert.match(text, /Lower final +8 +\+4\n/);
   assert.match(text, /GRAND FINAL +12 +\+6\n/);
@@ -237,7 +237,7 @@ test('reminders, the locked post, the two kept messages, the leader note and the
   assert.equal(sent.length, 1);
   assert.match(sent[0].title, /lock in 24 hours/);
   assert.match(sent[0].description, /5 brackets in/, 'the count is read again right before posting');
-  assert.match(sent[0].description, /crossfiregg\.com\/picks/);
+  assert.match(sent[0].description, /crossfire\.to\/picks/);
   await picks.tick();
   picks = make(); // restart
   await picks.tick();
@@ -270,8 +270,8 @@ test('reminders, the locked post, the two kept messages, the leader note and the
   assert.match(sent[4].content, /^# 🏆 Season 7 Playoffs Bracket Picks/);
   assert.match(sent[4].content, /## How points work/);
   assert.match(sent[5].content, /^## 📊 Season 7 Playoffs leaderboard: top 2\n/);
-  assert.match(sent[5].content, /\*\*View all 2 brackets:\*\* <https:\/\/www\.crossfiregg\.com\/picks\/leaderboard>/);
-  assert.match(sent[5].content, /\[A\]\(<https:\/\/www\.crossfiregg\.com\/picks\/u-A>\)/, 'each name opens that bracket');
+  assert.match(sent[5].content, /\*\*View all 2 brackets:\*\* <https:\/\/www\.crossfire\.to\/picks\/leaderboard>/);
+  assert.match(sent[5].content, /\[A\]\(<https:\/\/www\.crossfire\.to\/picks\/u-A>\)/, 'each name opens that bracket');
   assert.doesNotMatch(sent[5].content, /[▲▼]/, 'no arrows on the first leaderboard');
   assert.equal(sent[5].title, undefined, 'plain messages, not embeds');
   assert.deepEqual(pinned, ['m5', 'm6'], 'the info and the leaderboard are pinned, the other posts are not');

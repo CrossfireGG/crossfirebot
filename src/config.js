@@ -44,7 +44,7 @@ export function getConfig() {
   // Bracket picks read the same website as the caster streams (public endpoints, no key).
   let picksBaseUrl = process.env.PICKS_BASE_URL?.trim().replace(/\/+$/, '') || '';
   if (!picksBaseUrl && websiteEndpoint) picksBaseUrl = new URL(websiteEndpoint).origin;
-  if (!picksBaseUrl) picksBaseUrl = 'https://www.crossfiregg.com';
+  if (!picksBaseUrl) picksBaseUrl = 'https://www.crossfire.to';
   if (!/^https?:\/\//i.test(picksBaseUrl)) {
     throw new Error('PICKS_BASE_URL must be an http(s) URL');
   }

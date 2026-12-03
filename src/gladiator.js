@@ -83,8 +83,3 @@ export function gladiatorStatus(games = [], { nowMs = Date.now(), countFromMs = 
   }
   return status;
 }
-
-// The ids of everyone who holds the role.
-export function gladiatorIds(games, options) {
-  return new Set([...gladiatorStatus(games, options)].filter(([, entry]) => entry.holds).map(([id]) => id));
-}
