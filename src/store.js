@@ -607,12 +607,6 @@ export async function listAuditLog(filters = {}) {
   );
 }
 
-export async function hasPostedSclDemo(matchId, mapNumber, viewerUrl) {
-  const db = normalizeDb(await readDb());
-  const key = sclDemoKey(matchId, mapNumber, viewerUrl);
-  return Boolean(db.sclDemos[key]);
-}
-
 export async function savePostedSclDemo(matchId, map) {
   const db = normalizeDb(await readDb());
   const key = sclDemoKey(matchId, map.map_number, map.viewer_url);
@@ -903,10 +897,6 @@ export async function saveTicket(id, patch) {
 
 export async function getTicket(id) {
   return (await snapshot()).tickets?.[id] || null;
-}
-
-export async function getTicketByChannel(channelId) {
-  return Object.values((await snapshot()).tickets || {}).find((ticket) => ticket.channelId === channelId) || null;
 }
 
 export async function listTickets({ status = null } = {}) {

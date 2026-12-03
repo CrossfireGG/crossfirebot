@@ -17,8 +17,3 @@ export function parseForceDirective(value) {
   if (!match) return { scheduleText: text, reason: '' };
   return { scheduleText: text.slice(0, match.index).trim(), reason: String(match[1] || '').trim() };
 }
-
-export function memberHasMatchAccess(memberRoleIds, matchDiscord, staffRoleIds = []) {
-  const allowed = new Set([matchDiscord?.teamARoleId, matchDiscord?.teamBRoleId, ...staffRoleIds].filter(Boolean));
-  return memberRoleIds.some((roleId) => allowed.has(roleId));
-}

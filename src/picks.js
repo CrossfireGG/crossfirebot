@@ -188,8 +188,6 @@ export function lockedEmbed({ info, links, eventName }) {
     ].join('\n'));
 }
 
-// The standings message: the top 10 (each name opens that bracket) and where to see them all.
-// It is edited in place, so the footer and timestamp say when it was last updated.
 // ---------- the two messages that sit in the Picks channel (plain messages, not embeds) ----------
 
 // How the site scores a bracket (Season 7). The site does the scoring; this is only shown.

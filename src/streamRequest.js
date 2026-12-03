@@ -749,20 +749,18 @@ export function parseMainStreamCommand(content) {
   return match ? { rest: match[1].trim() } : null;
 }
 
-// Plain-text post for #request-ip so whoever needs it can copy the command.
-// Every IP staff enter is posted; main-stream matches are flagged as such.
-// A #request-ip post. `mainStream` is the main stream's own IP (for the crew); `community` is the
-// community casters' IP on a match that is also on the main stream (the two IPs are different).
-export function buildRequestIpMessage({ matchup, faceitUrl, value, enteredBy = null, mainStream = false, community = false, casterCount = 0, delivered = 0, crewIds = [] }) {
+// Plain-text post for #request-ip so whoever needs it can copy the command. `mainStream` is the
+// main stream's own IP (for the crew); anything else is the casters' IP on a match not on the main
+// stream (a main stream match's casters get no IP).
+export function buildRequestIpMessage({ matchup, faceitUrl, value, enteredBy = null, mainStream = false, casterCount = 0, delivered = 0, crewIds = [] }) {
   const text = String(value || '').trim();
   const detail = /\n/.test(text) ? text : `\`${text.replace(/`/g, '')}\``;
   const label = String(matchup || 'FACEIT match').trim();
   const sentTo = [
     mainStream ? 'main stream' : null,
-    !mainStream && community ? 'community casters only, not the main stream' : null,
     casterCount > 0 ? `DMed to ${delivered}/${casterCount} approved caster(s)` : null
   ].filter(Boolean).join(' · ');
-  const heading = mainStream ? `📺 **MAIN STREAM: ${label}**` : community ? `🔌 **COMMUNITY: ${label}**` : `🔌 **IP: ${label}**`;
+  const heading = mainStream ? `📺 **MAIN STREAM: ${label}**` : `🔌 **IP: ${label}**`;
   return [
     heading,
     detail,
@@ -803,7 +801,7 @@ export function parseSendIpCommand(content) {
 
 // Which IP a `!sendip` sets when staff did not say: the main stream's whenever the match is on the
 // main stream (its community casters get no IP), otherwise the community casters'.
-export function sendIpTarget({ requested = null, onMainStream = false, casterCount = 0 } = {}) {
+export function sendIpTarget({ requested = null, onMainStream = false } = {}) {
   if (requested === 'main' || requested === 'community') return requested;
   return onMainStream ? 'main' : 'community';
 }

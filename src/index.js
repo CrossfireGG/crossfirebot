@@ -6123,8 +6123,8 @@ async function disableStreamDeliveryPrompts(requests) {
 // as covered by the official broadcast. The bot cannot read the server IP from FACEIT,
 // so it forwards what staff enter as the main stream's IP (its own prompt, or
 // `!sendip <link> main`): already entered -> posted to REQUEST_IP_CHANNEL_ID now; not yet ->
-// posted the moment it is entered. The community casters' IP is a different one and never
-// goes to the crew.
+// posted the moment it is entered. While a match is on the main stream its community casters get
+// no IP.
 
 // Puts a match on the main stream: teams' notice, sheet link and colour, and the main stream IP in
 // #request-ip (now if entered, or as soon as it is). Returns the saved coverage and lines for the staff reply.
@@ -6394,9 +6394,8 @@ function ipChannelId() {
   return config.requestIpChannelId || config.streamRequestChannelId || null;
 }
 
-// Posts one of the match's IPs to #request-ip: the community casters' (`mainStream` false; every
-// IP staff enter for casters on any match) or the main stream's (for the crew, pinging them). The
-// two are different IPs, so the casters' one never pings the crew or counts as the main stream's.
+// Posts a match's IP to #request-ip: the casters' (`mainStream` false; a match not on the main
+// stream) or the main stream's (for the crew, pinging them).
 async function postConnectionToRequestIp(matchId, { mainStream = false, requests = [], delivered = 0, casterCount = 0 } = {}) {
   if (!config.requestIpChannelId) return false;
   const connection = mainStream ? await getMainStreamConnection(matchId) : await getMatchConnection(matchId);
@@ -6414,7 +6413,7 @@ async function postConnectionToRequestIp(matchId, { mainStream = false, requests
   const message = await channel.send({
     content: buildRequestIpMessage({
       matchup, faceitUrl, value: connection.value, enteredBy: connection.sentBy,
-      mainStream, community: !mainStream && Boolean(coverage), casterCount, delivered, crewIds
+      mainStream, casterCount, delivered, crewIds
     }),
     allowedMentions: { parse: [], users: crewIds }
   }).catch(() => null);
@@ -6468,8 +6467,7 @@ async function handleSendIp(message, content) {
   const command = parseSendIpCommand(content);
   const parsed = parseFaceitMatchRoomLink(command.faceitUrl);
   const coverage = parsed ? await getMainStreamCoverage(parsed.matchId) : null;
-  const casterCount = parsed ? selectConnectionRecipients(await listStreamRequests(), parsed.matchId).recipients.length : 0;
-  const target = sendIpTarget({ requested: command.target, onMainStream: Boolean(coverage), casterCount });
+  const target = sendIpTarget({ requested: command.target, onMainStream: Boolean(coverage) });
   if (coverage && target === 'community') {
     await message.reply(NO_CASTER_IP_ON_MAIN_STREAM);
     return;
@@ -6856,10 +6854,6 @@ function recoverableMatchChannelNames(match) {
     const matchName = normalizeDiscordChannelName(name);
     return [groupPrefix, matchName].filter(Boolean).join('-').slice(0, 90);
   });
-}
-
-function recoverableMatchChannelName(match) {
-  return recoverableMatchChannelNames(match)[0];
 }
 
 function channelLooksLikeMatch(channel, match) {
@@ -9416,33 +9410,6 @@ async function removeStreamLinkFromSheet(request, actorId = null) {
     console.error('Schedule sheet stream link removal crashed:', error);
     return `The stream link is still on the Google Sheet: ${error?.message || error}`;
   }
-}
-
-function buildApprovedScheduleSheetRow({ stored, proposal, approvedBy, acceptedBy, channel }) {
-  const match = stored.match;
-  const details = getMatchDisplayDetails(match);
-  const discordChannelId = channel?.id || stored.discord?.channelId || '';
-  return {
-    approvedAt: new Date().toISOString(),
-    matchName: `${match.teamA} vs ${match.teamB}`,
-    teamA: match.teamA || '',
-    teamB: match.teamB || '',
-    teamAScore: match.teamAScore,
-    teamBScore: match.teamBScore,
-    stage: details.stage || '',
-    round: details.round || '',
-    group: details.group || '',
-    scheduledAt: proposal?.scheduledAt || match.scheduledAt || '',
-    scheduledAtIso: proposal?.scheduledAtIso || '',
-    timezone: proposal?.timezone || config.defaultTimezone,
-    faceitUrl: match.faceitUrl || '',
-    discordChannelId,
-    discordChannelUrl: discordChannelId ? `https://discord.com/channels/${stored.discord?.guildId || config.discordGuildId}/${discordChannelId}` : '',
-    proposedBy: proposal?.proposedBy || '',
-    acceptedBy: acceptedBy || proposal?.acceptedBy || '',
-    approvedBy,
-    kind: proposal?.kind || 'schedule'
-  };
 }
 
 function adminDecisionEmbed({ approved, stored, proposal, adminId }) {
