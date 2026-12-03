@@ -32,6 +32,8 @@ import {
   resumeVeto,
   turnLengthText,
   undoVeto,
+  VETO_ABANDONED_HOURS,
+  vetoAbandoned,
   vetoActionLines,
   vetoCanUndo,
   vetoFinalLines,
@@ -762,7 +764,25 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
 
   // Once a minute (the operations tick): timers back after a restart, the reminders before a
   // match, and starting each playoff veto on time.
+  // Vetoes left unfinished long after their match (vetoAbandoned) are canceled: the website stops
+  // showing them as live and their links go back to FACEIT. Staff can still reset one.
+  async function cancelAbandonedVetoes(now, schedules) {
+    const matchStart = new Map(schedules.map((schedule) => [schedule.matchId, Date.parse(schedule.scheduledAtIso || schedule.scheduledAt)]));
+    for (const veto of await listVetoes()) {
+      if (!vetoAbandoned(veto, now, matchStart.get(veto.matchId))) continue;
+      clearVetoTimer(veto.matchId);
+      const saved = await saveVeto({ ...veto, status: 'canceled', pausedAt: null, canceledBy: null, canceledAt: new Date(now).toISOString(), cancelReason: 'abandoned' }, veto.version).catch(() => null);
+      if (!saved) continue; // it changed at the same moment
+      await retireVetoMessage(veto);
+      await appendAuditLog({ type: 'veto_abandoned', matchId: veto.matchId }).catch(() => null);
+      console.log(`[Veto] canceled the unfinished veto for ${veto.teamA} vs ${veto.teamB} (${veto.matchId}): nothing happened in it for ${VETO_ABANDONED_HOURS} hours after its match.`);
+    }
+  }
+
   async function tick(now = Date.now()) {
+    const schedules = await listSchedules();
+    // Before the timers come back, so an abandoned veto never gets a "time is up" ping.
+    await cancelAbandonedVetoes(now, schedules).catch((error) => console.error('Abandoned veto check failed:', error));
     await recoverVetoTimers().catch((error) => console.error('Veto timer recovery failed:', error));
     // Vetoes the website missed while it was down (sent in the background).
     vetoPublisher?.retryFailed();
@@ -770,7 +790,6 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
     // happens in their match room, and the veto starts VETO_START_MINUTES (20) before match time.
     const noticeMs = config.vetoNoticeMinutes * 60 * 1000;
     const startLeadMs = config.vetoStartMinutes * 60 * 1000;
-    const schedules = await listSchedules();
     for (const schedule of schedules) {
       if (!schedule.adminApproved) continue;
       const startMs = Date.parse(schedule.scheduledAtIso || schedule.scheduledAt);

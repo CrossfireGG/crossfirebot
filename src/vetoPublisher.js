@@ -12,8 +12,10 @@ import { expectedVetoAction } from './vetoEngine.js';
 
 export const VETO_PAYLOAD_VERSION = 1;
 
-// Vetoes that have not started (seeds set early, blocked waiting for staff) are not sent.
-const UNSENT_STATUSES = new Set(['', 'configured', 'blocked']);
+// Only vetoes that have started are sent. Before that a veto record can be 'scheduled' (the
+// reminder went out), 'configured' (seeds set early) or 'blocked' (waiting for staff), and the site
+// would show a veto page with nothing on it.
+const SENT_STATUSES = new Set(['choosing_first_action', 'active', 'complete', 'reset', 'canceled']);
 // The site was down or busy: worth sending again later.
 const RETRY_LATER = new Set([408, 425, 429, 500, 502, 503, 504]);
 
@@ -150,7 +152,7 @@ export function createVetoPublisher(config, { getStoredMatch = async () => null,
   }
 
   function publish(veto) {
-    if (!veto?.matchId || UNSENT_STATUSES.has(String(veto.status || ''))) return Promise.resolve({ ok: true, skipped: true });
+    if (!veto?.matchId || !SENT_STATUSES.has(String(veto.status || ''))) return Promise.resolve({ ok: true, skipped: true });
     const previous = queues.get(veto.matchId) || Promise.resolve();
     const next = previous.then(() => send(veto)).catch((error) => {
       log.error?.(`[Veto] sending veto ${veto.matchId} to the website failed: ${error?.message || error}`);

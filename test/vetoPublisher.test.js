@@ -187,3 +187,11 @@ test('VETO_WEBSITE_ENDPOINT turns sending on and uses the CROSSFIREBOT_API_KEY u
     }
   }
 });
+
+test('a veto that has not started is not sent, even once its reminder went out', async () => {
+  const site = fakeSite();
+  const publisher = createVetoPublisher(httpConfig, { getStoredMatch: async () => stored, fetchImpl: site.fetchImpl, log: quietLog });
+  for (const status of ['scheduled', 'configured', 'blocked', '', undefined]) await publisher.publish({ matchId: '1-abc', status, version: 1 });
+  await publisher.publishAll([{ matchId: '1-abc', status: 'scheduled', version: 2 }]);
+  assert.equal(site.calls.length, 0);
+});

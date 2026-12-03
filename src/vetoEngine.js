@@ -229,6 +229,18 @@ export function vetoInProgress(veto) {
   return Boolean(veto && IN_PROGRESS.includes(veto.status));
 }
 
+// A veto nobody finished: still in progress VETO_ABANDONED_HOURS after both its last change and its
+// match time (matchStartMs, when known). The bot cancels these so the website stops showing them
+// as live.
+export const VETO_ABANDONED_HOURS = 12;
+export function vetoAbandoned(veto, now = Date.now(), matchStartMs = NaN) {
+  if (!vetoInProgress(veto)) return false;
+  const times = [veto.updatedAt, veto.startedAt, veto.turnDeadlineAt, veto.pausedAt, veto.scheduledAtIso].map((value) => Date.parse(value || ''));
+  if (Number.isFinite(matchStartMs)) times.push(matchStartMs);
+  const latest = Math.max(...times.filter(Number.isFinite));
+  return Number.isFinite(latest) && now - latest > VETO_ABANDONED_HOURS * 60 * 60 * 1000;
+}
+
 // Staff: stop the clock. Nobody can act until it is resumed.
 export function pauseVeto(veto, now = Date.now()) {
   if (!vetoInProgress(veto)) throw new Error('This veto is not in progress.');
