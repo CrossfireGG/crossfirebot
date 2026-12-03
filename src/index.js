@@ -731,6 +731,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await handleCrewStreamSelect(interaction);
       return;
     }
+    if (interaction.isButton() && (interaction.customId.startsWith('crew_remove:') || interaction.customId.startsWith('crew_remove_yes:') || interaction.customId === 'crew_remove_no')) {
+      await handleCrewRemoveButton(interaction);
+      return;
+    }
     if (interaction.isButton() && /^crew_import(_cancel)?(:|$)/.test(interaction.customId)) {
       await handleCrewImportButton(interaction);
       return;
@@ -5194,7 +5198,10 @@ function mainStreamUrlFor(coverage) {
   return coverage?.streamUrl || config.mainStreamUrls[0] || null;
 }
 
-// The controls on the `/cf mainstream` reply: which official stream it is on, and the crew form.
+// The controls under the Schedule post and on the `/cf mainstream` reply: which official stream it
+// is on, the crew form, and taking the match off the main stream. Staff only (each handler checks).
+const SCHEDULE_POST_CONTROLS = 1;
+
 function mainStreamControls(coverage) {
   const rows = [];
   const selected = mainStreamUrlFor(coverage);
@@ -5215,8 +5222,46 @@ function mainStreamControls(coverage) {
     .setCustomId(`crew_open:${coverage.matchId}`)
     .setLabel(edit ? 'Edit production crew' : 'Add production crew')
     .setEmoji('🎬')
-    .setStyle(edit ? ButtonStyle.Secondary : ButtonStyle.Primary)));
+    .setStyle(edit ? ButtonStyle.Secondary : ButtonStyle.Primary),
+  new ButtonBuilder()
+    .setCustomId(`crew_remove:${coverage.matchId}`)
+    .setLabel('Take off main stream')
+    .setStyle(ButtonStyle.Danger)));
   return rows;
+}
+
+// "Take off main stream": asks first, then does what `/cf mainstream remove:True` does.
+async function handleCrewRemoveButton(interaction) {
+  if (interaction.customId === 'crew_remove_no') {
+    await interaction.update({ content: 'Left on the main stream.', components: [] });
+    return;
+  }
+  if (!canManageStreamRequests(interaction.member)) {
+    await interaction.reply({ content: 'Only admins/stream staff can take a match off the main stream.', ephemeral: true });
+    return;
+  }
+  const confirmed = interaction.customId.startsWith('crew_remove_yes:');
+  const matchId = interaction.customId.slice(interaction.customId.indexOf(':') + 1);
+  const coverage = await getMainStreamCoverage(matchId);
+  if (!coverage) {
+    const gone = { content: 'That match is not on the main stream anymore.', components: [] };
+    await (confirmed ? interaction.update(gone) : interaction.reply({ ...gone, ephemeral: true }));
+    return;
+  }
+  if (!confirmed) {
+    await interaction.reply({
+      content: `Take **${coverage.matchup}** off the main stream? The Schedule post is deleted and the crew, the teams and the Social Media team are told.`,
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`crew_remove_yes:${matchId}`).setLabel('Yes, take it off').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('crew_remove_no').setLabel('Never mind').setStyle(ButtonStyle.Secondary)
+      )],
+      ephemeral: true
+    });
+    return;
+  }
+  await interaction.update({ content: `Taking **${coverage.matchup}** off the main stream…`, components: [] });
+  const lines = await removeMainStreamCoverage(coverage, interaction.user.id);
+  await interaction.editReply({ content: lines.filter(Boolean).join('\n').slice(0, 2000), allowedMentions: { parse: [] } });
 }
 
 // The stream dropdown: saves the pick and updates the schedule post and the teams' notice if they
@@ -5469,14 +5514,15 @@ async function publishMainStreamSchedulePost(coverage, { editOnly = false } = {}
   const scheduleIso = await approvedScheduleIso(coverage.matchId);
   const content = mainStreamSchedulePostContent(coverage, scheduleIso);
   // What the post says now, so the change watcher can tell when it has gone stale.
-  const posted = { schedulePostContent: content, schedulePostIso: scheduleIso || null };
+  const posted = { schedulePostContent: content, schedulePostIso: scheduleIso || null, schedulePostControls: SCHEDULE_POST_CONTROLS };
+  const components = mainStreamControls(coverage);
   const pings = { parse: [], users: crewUserIds(coverage.crew) };
   try {
     const existing = coverage.scheduleMessageId && coverage.scheduleChannelId === channel.id
       ? await channel.messages.fetch(coverage.scheduleMessageId).catch(() => null)
       : null;
     if (existing) {
-      await existing.edit({ content, allowedMentions: { parse: [] } });
+      await existing.edit({ content, components, allowedMentions: { parse: [] } });
       // Editing a message never notifies anyone, so people added since the last ping get a short ping.
       const pinged = new Set(coverage.schedulePingedUserIds || crewUserIds(coverage.crew));
       const added = crewUserIds(coverage.crew).filter((id) => !pinged.has(id));
@@ -5494,7 +5540,7 @@ async function publishMainStreamSchedulePost(coverage, { editOnly = false } = {}
       await saveMainStreamCoverage(coverage.matchId, posted);
       return { ok: false, line: 'The schedule post is gone, so it was not updated.' };
     }
-    const message = await channel.send({ content, allowedMentions: pings });
+    const message = await channel.send({ content, components, allowedMentions: pings });
     const saved = await saveMainStreamCoverage(coverage.matchId, { ...posted, scheduleChannelId: channel.id, scheduleMessageId: message.id, schedulePingedUserIds: crewUserIds(coverage.crew), crewDmedUserIds: coverage.crewDmedUserIds || [] });
     const dmLine = await dmNewCrewMembers(saved, { postUrl: message.url, scheduleIso });
     return { ok: true, url: message.url, line: [`📅 Posted the match in <#${channel.id}> and pinged the crew: ${message.url}`, dmLine].filter(Boolean).join('\n') };
@@ -6258,7 +6304,7 @@ async function removeMainStreamCoverage(coverage, actorId) {
       const deleted = await message.delete().then(() => true).catch(() => false);
       if (!deleted) {
         const original = message.content.replace(/^❌ \*\*CANCELLED: no longer on the main stream\*\*\n\n/, '');
-        await message.edit({ content: `❌ **CANCELLED: no longer on the main stream**\n\n${original}`.slice(0, 2000), allowedMentions: { parse: [] } }).catch(() => null);
+        await message.edit({ content: `❌ **CANCELLED: no longer on the main stream**\n\n${original}`.slice(0, 2000), components: [], allowedMentions: { parse: [] } }).catch(() => null);
       }
       if (crewIds.length) {
         await channel.send({
@@ -11990,7 +12036,7 @@ async function refreshStaleSchedulePosts(now) {
   for (const { coverage, startMs } of await crewBookings()) {
     if (!coverage.scheduleMessageId || now > startMs + SOCIAL_CARD_UNTIL_MS) continue;
     const scheduleIso = await approvedScheduleIso(coverage.matchId);
-    if (mainStreamSchedulePostContent(coverage, scheduleIso) === coverage.schedulePostContent) continue;
+    if (mainStreamSchedulePostContent(coverage, scheduleIso) === coverage.schedulePostContent && coverage.schedulePostControls === SCHEDULE_POST_CONTROLS) continue;
     const timeChanged = coverage.schedulePostContent !== undefined && (coverage.schedulePostIso || null) !== (scheduleIso || null);
     const result = await publishMainStreamSchedulePost(coverage, { editOnly: true });
     if (!result.ok) continue;
