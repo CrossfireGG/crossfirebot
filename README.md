@@ -359,11 +359,11 @@ Flow:
 
 ### Who gets the connection details
 
-Every caster approved for the match gets their own DM, one per caster. That includes casters whose FACEIT link could not be verified when they submitted (matched on the room in their link) and casters whose website publish is still failing. A caster approved after the IP was already entered is DMed the saved details at approval, and the approver is told. When a DM fails (DMs closed or the bot blocked), staff are told which caster by name so it can be sent another way. Casters only ever get the community casters' IP, never the main stream's.
+Every caster approved for the match gets their own DM, one per caster. That includes casters whose FACEIT link could not be verified when they submitted (matched on the room in their link) and casters whose website publish is still failing. A caster approved after the IP was already entered is DMed the saved details at approval, and the approver is told. When a DM fails (DMs closed or the bot blocked), staff are told which caster by name so it can be sent another way. Casters never get the main stream's IP, and while a match is on the main stream they get no IP at all (see below).
 
 ### #request-ip (`REQUEST_IP_CHANNEL_ID`)
 
-When `REQUEST_IP_CHANNEL_ID` is set, that channel is the one place for match IPs. The **Caster Connection Needed** and **Main Stream Connection Needed** prompts are posted there instead of `STREAM_REQUEST_CHANNEL_ID`, and every CSTV connect or IP staff enter for any match (prompt or `!sendip`) is posted there in a copyable line, tagged with who entered it and how many approved casters it was DMed to. The main stream's IP is posted as **📺 MAIN STREAM** and pings the crew; on a main stream match the community casters' IP is posted as **🔌 COMMUNITY** ("community casters only, not the main stream") with no crew ping. Entering new details for a match posts them again. The official Twitch link is never posted. Audit event: `request_ip_posted` (the value itself is never logged). Because the prompt buttons check the Tournament Ops role in `STREAM_STAFF_GUILD_ID`, the channel should live in that server; admins can press them anywhere.
+When `REQUEST_IP_CHANNEL_ID` is set, that channel is the one place for match IPs. The **Caster Connection Needed** and **Main Stream Connection Needed** prompts are posted there instead of `STREAM_REQUEST_CHANNEL_ID`, and every CSTV connect or IP staff enter for any match (prompt or `!sendip`) is posted there in a copyable line, tagged with who entered it and how many approved casters it was DMed to. The main stream's IP is posted as **📺 MAIN STREAM** and pings the crew; a main stream match has no community casters' IP. Entering new details for a match posts them again. The official Twitch link is never posted. Audit event: `request_ip_posted` (the value itself is never logged). Because the prompt buttons check the Tournament Ops role in `STREAM_STAFF_GUILD_ID`, the channel should live in that server; admins can press them anywhere.
 
 ### Main stream (`/cf mainstream`)
 
@@ -385,18 +385,17 @@ For the IP: the bot cannot read server IPs from FACEIT, so it forwards what staf
 
 Every main stream match gets a **Main Stream Connection Needed** prompt at match time (the same time the caster prompt goes out), once, with a **Submit Main Stream Connect** button (same form and season password box as the caster one); it is skipped if the main stream IP was already entered. `!sendip LINK main IP:PORT` sends it sooner, and `!sendip LINK main` alone reposts the prompt. Entering new details later posts them again. The official Twitch link delivery type is never posted there. Keep `#request-ip` private to the production crew; the post contains the connect command. Audit events: `main_stream_requested`, `main_stream_connection_entered` and `request_ip_posted` (the connection value is never logged).
 
-#### Two IPs on a main stream match
+#### No IP for community casters on a main stream match
 
-The community casters and the main stream connect with **different IPs**, and the bot keeps them apart:
+While a match is on the main stream, its community casters get **no IP**, even when they are approved for it:
 
-| | Community casters' IP | Main stream's IP |
-|---|---|---|
-| Prompt at match time | **Caster Connection Needed (community casters)** (only when casters are approved) | **Main Stream Connection Needed** (always) |
-| `!sendip` | `!sendip LINK community IP:PORT` | `!sendip LINK main IP:PORT` |
-| Goes to | DMs to approved casters, plus a **🔌 COMMUNITY** line in #request-ip | **📺 MAIN STREAM** post in #request-ip pinging the crew |
-| Caster approved later | DMed this one | never DMed |
+- The **Caster Connection Needed** prompt is not posted for it. One already open when the match goes on the main stream loses its buttons, and pressing **Submit CSTV Connect** on an older one is refused.
+- `!sendip LINK IP:PORT` sets the main stream's IP (posted in #request-ip for the crew, never DMed). `!sendip LINK community …` is refused.
+- A caster approved later is not DMed an IP saved for the match earlier; the approver is told why.
+- An IP DMed to casters before the match went on the main stream cannot be taken back; the `/cf mainstream` reply warns when that happened.
+- The official Twitch link is not an IP and can still be sent to casters from an open prompt.
 
-Without `main` or `community`, `!sendip` sets the main stream's IP when the match is only on the main stream (no approved casters) and the community casters' IP otherwise; the bot's reply always says which one it set. Main stream matches whose single IP was already posted for the crew before this split keep it as their main stream IP.
+Take the match off the main stream (`remove:True`) and its casters are treated normally again: the caster prompt goes out at match time (or straight away if that has passed). Audit event when an IP for casters is refused: `stream_connection_blocked_main_stream`.
 
 It also tells the two teams in their match channel, once per match: a red "📺 This match will be on the main stream!" embed saying the match **will be casted live by** the official stream (the picked stream's channel name), with the approved match time, a Watch link and the FACEIT Matchroom. Running the command again does not repost it. If no match channel is found, the staff reply says so. Audit event: `main_stream_coverage_posted`.
 

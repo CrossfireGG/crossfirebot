@@ -801,11 +801,11 @@ export function parseSendIpCommand(content) {
   return { faceitUrl, target, deliveryText: rest };
 }
 
-// Which IP a `!sendip` sets when staff did not say: the main stream's when the match is only on the
-// main stream (no approved community casters), otherwise the community casters'.
+// Which IP a `!sendip` sets when staff did not say: the main stream's whenever the match is on the
+// main stream (its community casters get no IP), otherwise the community casters'.
 export function sendIpTarget({ requested = null, onMainStream = false, casterCount = 0 } = {}) {
   if (requested === 'main' || requested === 'community') return requested;
-  return onMainStream && casterCount === 0 ? 'main' : 'community';
+  return onMainStream ? 'main' : 'community';
 }
 
 // Statuses whose caster gets the IP: approved by staff, even if the website publish
