@@ -49,7 +49,7 @@ import {
 } from './arenaGames.js';
 import { arenaDraftPool, arenaFaceitUrl, arenaMatchOver, arenaTeams, arenaTeamsLocked, parseFaceitNickname } from './arenaLogic.js';
 import { RANKS, RATING_DEFAULTS, assignRanks, decayStatus, expectedWin, rankLevel, rankName, ratingSummary, ratingSummaryText, replayRatings } from './arenaRating.js';
-import { gladiatorStatus } from './gladiator.js';
+import { GLADIATOR_DEFAULTS, gladiatorStatus } from './gladiator.js';
 import { prettyMapName } from './matchResult.js';
 import { getArenaHubState, listArenaLinks, listArenaMatches, saveArenaHubState } from './store.js';
 
@@ -338,6 +338,32 @@ export function createArenaHub({ client, faceit, config, games = createGameStore
     return role.id;
   }
 
+  // The Gladiator channel hears who joined and who left the pit, with a ping. One message each
+  // way per sync, so a batch of changes is one post, not many.
+  async function announceGladiators(joined, left) {
+    if (!config.arenaGladiatorChannelId || (!joined.length && !left.length)) return;
+    const channel = await textChannel(config.arenaGladiatorChannelId);
+    if (!channel) return;
+    const rules = GLADIATOR_DEFAULTS;
+    const names = (ids) => ids.map((id) => `<@${id}>`).join(', ');
+    const polls = config.arenaPollChannelId ? ` in <#${config.arenaPollChannelId}>` : '';
+    const post = (ids, content) => channel.send({ content, allowedMentions: { users: ids } })
+      .catch((error) => warnOnce('gladiator-announce', `could not post in the Gladiator channel: ${error.message}`));
+    if (joined.length) {
+      await post(joined, [
+        `🔥 **Welcome to the pit**, ${names(joined)}!`,
+        `You've earned the **${GLADIATOR_ROLE_NAME}** role for playing Arena. Gladiators vote on Arena changes: watch for polls${polls}.`,
+        `To keep it, keep playing: once ${rules.missLimit} Arena games finish without you (${rules.veteranMissLimit} after ${rules.veteranGames} games played), you have ${rules.graceDays} days to play one.`
+      ].join('\n'));
+    }
+    if (left.length) {
+      await post(left, [
+        `⚔️ ${names(left)} ${left.length === 1 ? 'has' : 'have'} **left the pit**.`,
+        `The **${GLADIATOR_ROLE_NAME}** role went after ${rules.missLimit} Arena games and ${rules.graceDays} more days without a game. To earn it back, play ${rules.earnGames} of any ${rules.window} Arena games in a row (players with ${rules.veteranGames}+ games need just one).`
+      ].join('\n'));
+    }
+  }
+
   // Linked players who qualify hold the role; it is taken away when their timer runs out.
   // With ARENA_GLADIATOR_DMS on (off for now), a holder is sent a DM when the timer starts and
   // again a few days before it ends.
@@ -365,15 +391,24 @@ export function createArenaHub({ client, faceit, config, games = createGameStore
     let dirty = false;
     if (changed.length) {
       const roleId = await gladiatorRole(guild);
+      const joined = [];
+      const left = [];
       for (const discordId of changed.slice(0, ROLE_CHANGES_PER_TICK)) {
         const member = await guild.members.fetch(discordId).catch(() => null);
         const has = Boolean(member?.roles?.cache?.has?.(roleId));
-        if (member && wanted[discordId] && !has) await member.roles.add(roleId, 'Crossfire Arena Gladiator').catch((error) => warnOnce('gladiator-add', `could not give the Gladiator role: ${error.message}`));
-        if (member && !wanted[discordId]) await member.roles.remove([roleId], 'Crossfire Arena Gladiator').catch((error) => warnOnce('gladiator-remove', `could not remove the Gladiator role: ${error.message}`));
+        if (member && wanted[discordId] && !has) {
+          const added = await member.roles.add(roleId, 'Crossfire Arena Gladiator').then(() => true).catch((error) => warnOnce('gladiator-add', `could not give the Gladiator role: ${error.message}`));
+          if (added) joined.push(discordId);
+        }
+        if (member && !wanted[discordId]) {
+          const removed = await member.roles.remove([roleId], 'Crossfire Arena Gladiator').then(() => true).catch((error) => warnOnce('gladiator-remove', `could not remove the Gladiator role: ${error.message}`));
+          if (removed && has) left.push(discordId);
+        }
         if (wanted[discordId]) next[discordId] = true;
         else delete next[discordId];
         dirty = true;
       }
+      await announceGladiators(joined, left);
     }
     // The warnings. stage 1: the timer started; stage 2: the reminder near the end.
     for (const discordId of Object.keys(warnedAbout)) {

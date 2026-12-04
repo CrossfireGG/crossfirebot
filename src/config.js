@@ -176,6 +176,8 @@ export function getConfig() {
     // The DMs that warn a holder their timer is running: parked, off unless ARENA_GLADIATOR_DMS=true.
     arenaGladiatorDms: /^(true|1|on|yes)$/i.test(process.env.ARENA_GLADIATOR_DMS || ''),
     arenaGladiatorRoleId: /^[0-9]{15,25}$/.test(process.env.ARENA_GLADIATOR_ROLE_ID || '') ? process.env.ARENA_GLADIATOR_ROLE_ID : '',
+    // The Gladiator channel: "welcome to the pit" / "left the pit" posts, pinging who got or lost the role. none = no posts.
+    arenaGladiatorChannelId: /^[0-9]{15,25}$/.test(String(process.env.ARENA_GLADIATOR_CHANNEL_ID ?? '1578468384344113295').trim()) ? String(process.env.ARENA_GLADIATOR_CHANNEL_ID ?? '1578468384344113295').trim() : '',
     // The card posted in arena-games while the captains are picking. ARENA_DRAFT_CARD=false turns it off.
     arenaDraftCard: !/^(false|0|off|no)$/i.test(process.env.ARENA_DRAFT_CARD || ''),
     arenaDataChannelId: process.env.ARENA_DATA_CHANNEL_ID || '1571982492439683143',

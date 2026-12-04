@@ -58,11 +58,12 @@ test('the Gladiator role: given, warned by DM when the timer starts and near its
     send: async (payload) => { const message = { id: `${id}-${sent.length}`, payload, edit: async () => {}, pin: async () => {} }; sent.push(message); return message; },
     messages: { fetch: async () => { throw Object.assign(new Error('Unknown Message'), { code: 10008 }); }, fetchPinned: async () => new Map() }
   });
-  const channels = { games: channel('games'), data: channel('data') };
+  const channels = { games: channel('games'), data: channel('data'), pit: channel('pit'), polls: channel('polls') };
+  const pit = () => sent.filter((message) => message.id.startsWith('pit-')).map((message) => message.payload);
   const client = { user: { id: 'bot' }, channels: { fetch: async (id) => channels[id] || null } };
   const faceit = { request: async () => ({ items: [] }), getMatchRaw: async () => null, getMatchStats: async () => null, getPlayerByNickname: async () => null };
   const clock = { ms: START + 32 * DAY };
-  const config = { arenaEnabled: true, arenaHubId: 'hub', arenaGamesChannelId: 'games', arenaDataChannelId: 'data', arenaTeamSize: 5, arenaTimeZone: 'America/Chicago', arenaBannedFaceitIds: [], arenaGladiators: true, arenaGladiatorDms: false };
+  const config = { arenaEnabled: true, arenaHubId: 'hub', arenaGamesChannelId: 'games', arenaDataChannelId: 'data', arenaTeamSize: 5, arenaTimeZone: 'America/Chicago', arenaBannedFaceitIds: [], arenaGladiators: true, arenaGladiatorDms: false, arenaGladiatorChannelId: 'pit', arenaPollChannelId: 'polls' };
 
   // p and o play the first 12 games; then 20 games finish without p (the last on day 31).
   const games = createGameStore(path.join(tempDir, 'games.json'));
@@ -82,6 +83,12 @@ test('the Gladiator role: given, warned by DM when the timer starts and near its
   // by default: nobody is sent anything.
   await hub.tick();
   assert.deepEqual(gladiator().filter((entry) => entry.startsWith('dm')), []);
+  // The Gladiator channel welcomes both in one post, pinging them.
+  const welcome = pit();
+  assert.equal(welcome.length, 1);
+  assert.match(welcome[0].content, /^🔥 \*\*Welcome to the pit\*\*, <@d-[op]>, <@d-[op]>!/);
+  assert.match(welcome[0].content, /polls in <#polls>/);
+  assert.deepEqual([...welcome[0].allowedMentions.users].sort(), ['d-o', 'd-p']);
   // With them on, p is told the timer has started.
   config.arenaGladiatorDms = true;
   await hub.tick();
@@ -103,6 +110,10 @@ test('the Gladiator role: given, warned by DM when the timer starts and near its
   clock.ms = START + 45 * DAY + 1000;
   await hub.tick();
   assert.deepEqual(gladiator().slice(4), ['-d-p:Gladiator']);
+  // ...and the Gladiator channel hears p left the pit.
+  assert.equal(pit().length, 2);
+  assert.match(pit()[1].content, /^⚔️ <@d-p> has \*\*left the pit\*\*\./);
+  assert.deepEqual(pit()[1].allowedMentions, { users: ['d-p'] });
   assert.deepEqual((await store.getArenaHubState()).gladiatorByDiscord, { 'd-o': true });
 
   // Off: nothing is touched.
