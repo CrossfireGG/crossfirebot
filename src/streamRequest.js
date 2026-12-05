@@ -163,6 +163,25 @@ export function parseFaceitMatchRoomLink(value) {
   }
 }
 
+// Every FACEIT matchroom link in a text (spaces, commas or new lines between them), in order and
+// without repeats. Anything else is returned in `invalid`.
+export function parseFaceitMatchRoomLinks(value) {
+  const links = [];
+  const invalid = [];
+  const seen = new Set();
+  for (const token of String(value || '').split(/[\s,]+/).filter(Boolean)) {
+    const parsed = parseFaceitMatchRoomLink(token.replace(/^<|>$/g, ''));
+    if (!parsed) {
+      invalid.push(token);
+      continue;
+    }
+    if (seen.has(parsed.matchId)) continue;
+    seen.add(parsed.matchId);
+    links.push(parsed);
+  }
+  return { links, invalid };
+}
+
 // Approved (or approved-but-unpublished) requests are "casts": pulling out of one is a
 // withdrawal that staff must hear about. Anything earlier is a plain cancel.
 export const STREAM_WITHDRAWABLE_STATUSES = ['approved', 'publish_failed'];
@@ -987,6 +1006,25 @@ export function selectOpenMatches({ matches = [], schedules = [], requests = [],
     });
   }
   return open.sort((a, b) => Date.parse(a.startIso) - Date.parse(b.startIso));
+}
+
+// The `/cf mainstream` picker (no link given): confirmed upcoming matches that aren't on the main
+// stream yet, soonest first, as select menu options ("Thurs, Dec 4 · 9:30 PM ET · Round").
+export function mainStreamPickerOptions(openMatches = [], { limit = 25 } = {}) {
+  return (openMatches || [])
+    .filter((entry) => entry?.matchId && !entry.mainStream)
+    .slice(0, limit)
+    .map((entry) => {
+      const date = new Date(entry.startIso);
+      const weekday = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, weekday: 'long' }).format(date);
+      const day = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, month: 'short', day: 'numeric' }).format(date);
+      const time = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, hour: 'numeric', minute: '2-digit' }).format(date);
+      return {
+        label: String(entry.matchup || entry.matchId).slice(0, 100),
+        description: [`${SHORT_WEEKDAYS[weekday] || weekday}, ${day}`, `${time} ET`, entry.round].filter(Boolean).join(' · ').slice(0, 100),
+        value: entry.matchId
+      };
+    });
 }
 
 // The daily open matches post is due once per Eastern date, from `time` (HH:MM, Eastern) until

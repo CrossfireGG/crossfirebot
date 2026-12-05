@@ -371,13 +371,15 @@ When the official CROSSFIRE broadcast covers a match, stream staff run `/cf main
 
 | Option | What it does |
 |---|---|
-| `match` | FACEIT matchroom link. Optional inside the match channel. |
+| `match` | FACEIT matchroom link, or several (spaces, commas or new lines between them; at most 10). Optional inside the match channel; left out anywhere else, it shows a list to pick from. |
 | `stream` | Which CROSSFIRE stream (autocomplete from `MAIN_STREAM_URLS`; default the first). |
 | `caster1`, `producer` | Needed before the crew is posted in the Schedule channel. |
 | `caster2`, `observer`, `admin`, `social` | Optional crew. |
 | `remove` | `True` takes the match off the main stream. |
 
 Running it again for a match that is already on the main stream updates it: only the options given change, so `/cf mainstream match:<link> producer:@someone` swaps just the producer, and `stream:` moves it to another channel. The reply (only staff see it) also has the stream dropdown and the **Add/Edit production crew** button.
+
+**Several matches at once.** Paste several links in `match:`, or leave `match:` out (outside a match channel) to get a list of confirmed upcoming matches not on the main stream yet (soonest first, times in ET) and pick up to 10. The `stream:` and crew options given with the command apply to every match (each gets its own Schedule post), and `remove:True` with several links takes them all off. The reply lists each match and what happened, then sends each match's usual details with its own stream dropdown and crew button. A link that isn't a FACEIT matchroom stops the whole command, so nothing is half done.
 
 `remove:True` undoes everything for that match: the teams' notice is changed to "🚫 No longer on the main stream" (saying whether community casters still have it) with a short follow-up, the Schedule post is deleted (or marked **CANCELLED** if the bot can't delete it) and the crew is pinged in the Schedule channel, a cancellation note goes in #request-ip, the stream link comes off the Google Sheet and the row turns orange (community casters left) or is cleared, and the match shows normally again in Upcoming Matches. Audit event: `main_stream_removed`.
 
@@ -484,7 +486,7 @@ Staff management (admins and the stream staff role):
 | `/cf tickets` | Post the **Open a ticket** panel (General Support, Match / FACEIT Issue, Roster Change, Apply to Crossfire) in this channel. |
 | `/cf forms` | Who owes post-cast forms. Pick a caster to see their casts, **Nudge** them or **Mark a form received**; **Nudge all** nudges everyone who owes. |
 | `!sendip FACEIT_LINK MESSAGE` | DMs connection details to every approved caster now. `!sendip FACEIT_LINK main MESSAGE` sets the main stream's own IP instead (posted for the crew, never DMed to casters). Without a message it reposts the IP prompt (`main` for the main stream's). |
-| `/cf mainstream match:<link>` | Puts a match on the official stream (teams told, sheet updated, main stream IP to #request-ip); `stream:` and crew options set or change it; `remove:True` takes it off. |
+| `/cf mainstream match:<link>` | Puts a match on the official stream (teams told, sheet updated, main stream IP to #request-ip); `stream:` and crew options set or change it; `remove:True` takes it off. Several links at once, or no `match:` to pick matches from a list. |
 | `!addgame <FACEIT link> [time]` (or `!add game`) | Fixes a match the automatic flow missed: adds or updates its sheet row and re-adds its main stream and approved caster stream links, and confirms the match in the bot (so it shows in `/request open`, the Upcoming Matches post, crew planning and IP prompts) when the bot had no readable approved time. Time: the one typed after the link (e.g. `11/9 8:30 PM ET`), else the approved time, else FACEIT's. Staff only. |
 | `/cf prep match:<link>` | Caster prep pack for any match (only to you): both rosters (captain, FACEIT level, stand-ins), season records, last 3 results, map pool, top players, closest maps, group standing, head-to-head, maps/veto, talking points, team notes and links. A button posts it in the prep channel (or replaces the main stream prep post). Production role and stream staff. |
 | `/crossfire teamnotes team: [pronunciation:] [notes:] [hltv:] [liquipedia:] [x:]` | Production role and stream staff: see or set a team's row on the Team Info tab (`none` clears a field). Shown in every prep pack for that team. |

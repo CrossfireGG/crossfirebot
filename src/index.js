@@ -192,6 +192,7 @@ import {
   normalizeWithdrawalReason,
   postCastFormLink,
   parseFaceitMatchRoomLink,
+  parseFaceitMatchRoomLinks,
   parseStreamRequestModalId,
   validateDenialReason,
   validateStreamDelivery,
@@ -223,6 +224,7 @@ import {
   buildStreamListView,
   isPostCastFormOverdue,
   selectOpenMatches,
+  mainStreamPickerOptions,
   buildOpenMatchesView,
   openMatchesDigestDue,
   UPCOMING_POST_FOOTER,
@@ -739,6 +741,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('crew_stream:')) {
       await handleCrewStreamSelect(interaction);
+      return;
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('ms_pick:')) {
+      await handleMainStreamPickSelect(interaction);
       return;
     }
     if (interaction.isButton() && (interaction.customId.startsWith('crew_remove:') || interaction.customId.startsWith('crew_remove_yes:') || interaction.customId === 'crew_remove_no')) {
@@ -1573,7 +1579,7 @@ const COMMAND_HELP_LINES = [
   '`!admin reason here` or `!calladmin reason here` - alert admins with this match room and FACEIT link.',
   '`/request stream` - open the community stream request form (`!request` now points casters here).',
   '`!sendip FACEIT_LINK MESSAGE` - staff immediately DM connection details to approved casters. `!sendip FACEIT_LINK main MESSAGE` sets the main stream\'s own IP instead. Without a message it reposts the IP prompt.',
-  '`/cf mainstream match:<link> stream:<channel> caster1:@ producer:@ …` - staff put a match on the official stream, set its crew, or `remove:True` to take it off.',
+  '`/cf mainstream match:<link> stream:<channel> caster1:@ producer:@ …` - staff put a match on the official stream, set its crew, or `remove:True` to take it off. Several links at once are fine; with no `match:` outside a match channel, pick matches from a list.',
   '',
   '**Public Slash Commands**',
   '`/request stream` - submit a stream request; `/request open` lists every confirmed upcoming match; `/request cancel` cancels your pending request.',
@@ -6186,59 +6192,193 @@ async function startMainStreamCoverage({ matchId, faceitUrl: givenUrl = null, st
 }
 
 // `/cf mainstream`: start main stream coverage, or update the stream and crew of a match that is
-// already on it (only the crew roles given change), or take it off with remove:True.
+// already on it (only the crew roles given change), or take it off with remove:True. `match:` takes
+// several links at once; with none (outside a match channel) staff pick from a list of upcoming
+// matches. The stream and crew options apply to every match.
+const MAIN_STREAM_BATCH_MAX = 10;
+const MAIN_STREAM_CREW_KEYS = ['caster1', 'caster2', 'producer', 'observer', 'admin', 'social'];
+const MAIN_STREAM_PICK_MS = 15 * 60 * 1000;
+// Picker lists waiting for a pick: command interaction ID -> { options, createdAt }.
+const mainStreamPicks = new Map();
+const MAIN_STREAM_STATUS_TEXT = {
+  started: 'now on the main stream',
+  updated: 'already on it, updated',
+  unchanged: 'already on it',
+  removed: 'taken off the main stream',
+  not_on: 'was not on the main stream',
+  failed: '⚠️ not done (see below)'
+};
+
 async function handleMainStreamCommand(interaction) {
   await interaction.deferReply({ ephemeral: true });
+  const options = {
+    stream: interaction.options.getString('stream'),
+    crewInput: Object.fromEntries(MAIN_STREAM_CREW_KEYS.map((key) => [key, interaction.options.getString(key)])),
+    remove: Boolean(interaction.options.getBoolean('remove'))
+  };
   const link = interaction.options.getString('match');
-  const parsed = link ? parseFaceitMatchRoomLink(link) : null;
-  if (link && !parsed) {
-    await interaction.editReply('That is not a FACEIT matchroom link. Paste the full room link, or run the command inside the match channel without `match:`.');
-    return;
-  }
-  const channelMatch = parsed ? null : await getStoredMatchByChannel(interaction.channelId);
-  const matchId = parsed?.matchId || channelMatch?.match?.id || null;
-  if (!matchId) {
-    await interaction.editReply('Give `match:` (the FACEIT matchroom link), or run the command inside the match channel.');
-    return;
-  }
-  const actorId = interaction.user.id;
-  let coverage = await getMainStreamCoverage(matchId);
-
-  if (interaction.options.getBoolean('remove')) {
-    if (!coverage) {
-      await interaction.editReply('That match is not on the main stream.');
+  if (link) {
+    const { links, invalid } = parseFaceitMatchRoomLinks(link);
+    if (invalid.length || !links.length) {
+      const shown = invalid.slice(0, 5).map((text) => `\`${text.replace(/`/g, '').slice(0, 80)}\``).join(', ');
+      await interaction.editReply({
+        content: `${shown ? `Not a FACEIT matchroom link: ${shown}. ` : ''}Paste full room links (several are fine, with spaces between them), run it inside the match channel, or leave out \`match:\` to pick from a list. Nothing was changed.`,
+        allowedMentions: { parse: [] }
+      });
       return;
     }
-    const lines = await removeMainStreamCoverage(coverage, actorId);
-    await interaction.editReply({ content: lines.filter(Boolean).join('\n'), allowedMentions: { parse: [] } });
+    if (links.length > MAIN_STREAM_BATCH_MAX) {
+      await interaction.editReply(`That's ${links.length} matches; do at most ${MAIN_STREAM_BATCH_MAX} at a time. Nothing was changed.`);
+      return;
+    }
+    await runMainStreamBatch(interaction, links.map((parsed) => ({ matchId: parsed.matchId, faceitUrl: parsed.url })), options);
     return;
+  }
+  const channelMatch = await getStoredMatchByChannel(interaction.channelId);
+  if (channelMatch?.match?.id) {
+    await runMainStreamBatch(interaction, [{ matchId: channelMatch.match.id, stored: channelMatch }], options);
+    return;
+  }
+  if (options.remove) {
+    await interaction.editReply('Give `match:` with the FACEIT link(s) to take off the main stream, or run this inside the match channel.');
+    return;
+  }
+  await showMainStreamPicker(interaction, options);
+}
+
+// No link and not in a match channel: pick from the confirmed upcoming matches not on the main
+// stream yet. The command's stream and crew options wait for the pick (up to MAIN_STREAM_PICK_MS).
+async function showMainStreamPicker(interaction, options) {
+  const choices = mainStreamPickerOptions(await loadOpenMatches());
+  if (!choices.length) {
+    await interaction.editReply('No confirmed upcoming matches to add: they are all on the main stream already, or none has an approved time yet. Paste FACEIT links in `match:` instead (several are fine).');
+    return;
+  }
+  const now = Date.now();
+  for (const [key, entry] of mainStreamPicks) if (now - entry.createdAt > MAIN_STREAM_PICK_MS) mainStreamPicks.delete(key);
+  mainStreamPicks.set(interaction.id, { options, createdAt: now });
+  const max = Math.min(MAIN_STREAM_BATCH_MAX, choices.length);
+  const carried = Boolean(options.stream) || Object.values(options.crewInput).some(Boolean);
+  await interaction.editReply({
+    content: [
+      `**Which matches go on the main stream?** Pick up to ${max}. Confirmed upcoming matches, soonest first (times in ET).`,
+      carried ? 'The stream and crew you gave apply to each one.' : 'Each one gets its own stream and crew controls after.',
+      'Not listed? Use `match:` with the FACEIT links (several are fine).'
+    ].join('\n'),
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(`ms_pick:${interaction.id}`)
+      .setPlaceholder('Pick the matches')
+      .setMinValues(1)
+      .setMaxValues(max)
+      .addOptions(choices))]
+  });
+}
+
+async function handleMainStreamPickSelect(interaction) {
+  if (!canManageStreamRequests(interaction.member)) {
+    await interaction.reply({ content: 'Only admins/stream staff can put matches on the main stream.', ephemeral: true });
+    return;
+  }
+  const token = interaction.customId.slice('ms_pick:'.length);
+  const pending = mainStreamPicks.get(token);
+  mainStreamPicks.delete(token);
+  if (!pending || Date.now() - pending.createdAt > MAIN_STREAM_PICK_MS) {
+    await interaction.update({ content: 'This list has expired. Run `/cf mainstream` again.', components: [] });
+    return;
+  }
+  const count = interaction.values.length;
+  await interaction.update({ content: `Putting ${count} match${count === 1 ? '' : 'es'} on the main stream…`, components: [] });
+  await runMainStreamBatch(interaction, interaction.values.map((matchId) => ({ matchId })), pending.options);
+}
+
+// Runs `/cf mainstream` for each match in turn. One match: the usual reply with its controls.
+// Several: a summary, then each match's details with its own controls as private follow-ups.
+async function runMainStreamBatch(interaction, targets, { stream = null, crewInput = {}, remove = false } = {}) {
+  const actorId = interaction.user.id;
+  // Each crew option is a suggestion (user ID), an @mention or a name, looked up once for every match.
+  const crewOptions = {};
+  const crewErrors = [];
+  for (const key of MAIN_STREAM_CREW_KEYS) {
+    const resolved = await resolveCrewInput(crewInput[key]);
+    crewOptions[key] = resolved.id;
+    if (resolved.error) crewErrors.push(resolved.error);
+  }
+  const results = [];
+  for (const target of targets) {
+    results.push(await applyMainStreamCommand({ ...target, actorId, stream, crewOptions, remove }).catch((error) => {
+      console.error(`[Main stream] /cf mainstream failed for ${target.matchId}:`, error);
+      return { coverage: null, matchup: target.faceitUrl || target.matchId, status: 'failed', lines: [`⚠️ Something went wrong with ${target.faceitUrl || target.matchId}: ${error?.message || error}`] };
+    }));
+  }
+  const controlsFor = (result) => (result.coverage && result.status !== 'removed' ? mainStreamControls(result.coverage) : []);
+  if (results.length === 1) {
+    await interaction.editReply({
+      content: [...results[0].lines, ...crewErrors].filter(Boolean).join('\n').slice(0, 2000),
+      components: controlsFor(results[0]),
+      allowedMentions: { parse: [] }
+    });
+    return;
+  }
+  await interaction.editReply({
+    content: [
+      `📺 **${remove ? 'Off the main stream' : 'Main stream'}: ${results.length} matches**`,
+      ...results.map((result) => `• **${result.matchup}**: ${MAIN_STREAM_STATUS_TEXT[result.status]}`),
+      ...crewErrors,
+      remove ? 'Details for each follow.' : 'Details for each follow, each with its own stream and crew controls.'
+    ].join('\n').slice(0, 2000),
+    components: [],
+    allowedMentions: { parse: [] }
+  });
+  for (const result of results) {
+    await interaction.followUp({
+      content: result.lines.filter(Boolean).join('\n').slice(0, 2000),
+      components: controlsFor(result),
+      ephemeral: true,
+      allowedMentions: { parse: [] }
+    }).catch((error) => console.error('[Main stream] follow-up failed:', error?.message || error));
+  }
+}
+
+// `/cf mainstream` for one match. Returns { coverage, matchup, status, lines } (status is a key of
+// MAIN_STREAM_STATUS_TEXT) for the staff reply.
+async function applyMainStreamCommand({ matchId, faceitUrl = null, stored = null, actorId, stream = null, crewOptions = {}, remove = false }) {
+  let coverage = await getMainStreamCoverage(matchId);
+
+  if (remove) {
+    if (!coverage) {
+      const match = (stored || await getStoredMatch(matchId))?.match;
+      const matchup = match?.teamA && match?.teamB ? `${match.teamA} vs ${match.teamB}` : (faceitUrl || matchId);
+      return { coverage: null, matchup, status: 'not_on', lines: [`**${matchup}** is not on the main stream.`] };
+    }
+    const lines = await removeMainStreamCoverage(coverage, actorId);
+    return { coverage, matchup: coverage.matchup, status: 'removed', lines };
   }
 
   const lines = [];
+  let status = 'unchanged';
   if (!coverage) {
     if (!config.requestIpChannelId) {
-      await interaction.editReply('Main stream IP posting is off: `REQUEST_IP_CHANNEL_ID` is not set.');
-      return;
+      return { coverage: null, matchup: faceitUrl || matchId, status: 'failed', lines: ['Main stream IP posting is off: `REQUEST_IP_CHANNEL_ID` is not set.'] };
     }
     const started = await startMainStreamCoverage({
-      matchId, faceitUrl: parsed?.url || null, stored: channelMatch || await getStoredMatch(matchId), actorId
+      matchId, faceitUrl, stored: stored || await getStoredMatch(matchId), actorId
     });
     coverage = started.coverage;
     lines.push(...started.lines);
+    status = 'started';
   } else {
     lines.push(`📺 **${coverage.matchup}** is already on the main stream.`);
   }
 
   // Stream
-  const streamOption = interaction.options.getString('stream');
   let streamChanged = false;
-  if (streamOption) {
-    if (!config.mainStreamUrls.includes(streamOption)) {
-      lines.push(`⚠️ \`${streamOption}\` is not one of the CROSSFIRE streams, so the stream was not changed. Pick one from the list.`);
-    } else if (streamOption !== mainStreamUrlFor(coverage)) {
-      coverage = await saveMainStreamCoverage(matchId, { streamUrl: streamOption });
+  if (stream) {
+    if (!config.mainStreamUrls.includes(stream)) {
+      lines.push(`⚠️ \`${stream}\` is not one of the CROSSFIRE streams, so the stream was not changed. Pick one from the list.`);
+    } else if (stream !== mainStreamUrlFor(coverage)) {
+      coverage = await saveMainStreamCoverage(matchId, { streamUrl: stream });
       streamChanged = true;
-      lines.push(`📺 Stream: ${streamOption}`);
+      lines.push(`📺 Stream: ${stream}`);
     }
   }
   const sheetLine = await syncMainStreamSheetLink(coverage, actorId);
@@ -6246,14 +6386,8 @@ async function handleMainStreamCommand(interaction) {
   if (streamChanged) await refreshMainStreamCoverageNotice(coverage);
 
   // Crew: only the roles given change.
-  // Each crew option is a suggestion (user ID), an @mention or a name.
-  const crewOptions = {};
-  for (const key of ['caster1', 'caster2', 'producer', 'observer', 'admin', 'social']) {
-    const resolved = await resolveCrewInput(interaction.options.getString(key));
-    crewOptions[key] = resolved.id;
-    if (resolved.error) lines.push(resolved.error);
-  }
   const crewGiven = Object.values(crewOptions).some(Boolean);
+  if (status === 'unchanged' && (streamChanged || crewGiven)) status = 'updated';
   let previousCrew = null;
   if (crewGiven) {
     previousCrew = coverage.crew || {};
@@ -6278,12 +6412,7 @@ async function handleMainStreamCommand(interaction) {
   } else if (!coverage.scheduleMessageId) {
     lines.push('🎬 No crew yet: run this again with `caster1:` and `producer:` (plus any others), or use the button below.');
   }
-
-  await interaction.editReply({
-    content: lines.filter(Boolean).join('\n').slice(0, 2000),
-    components: mainStreamControls(coverage),
-    allowedMentions: { parse: [] }
-  });
+  return { coverage, matchup: coverage.matchup, status, lines };
 }
 
 // Takes a match off the main stream and undoes what was posted for it. Returns staff reply lines.
@@ -10574,8 +10703,8 @@ async function crewAutocompleteChoices(interaction, focused) {
   const stored = await getCrewAvailability();
   const people = crewPeopleWithIds(stored).filter((person) => person.userId && person.roles?.includes(role));
   if (!people.length) return [];
-  const link = interaction.options.getString('match');
-  const parsed = link ? parseFaceitMatchRoomLink(link) : null;
+  // With several links, suggestions are for the first match's time.
+  const parsed = parseFaceitMatchRoomLinks(interaction.options.getString('match')).links[0] || null;
   const matchId = parsed?.matchId || (await getStoredMatchByChannel(interaction.channelId))?.match?.id || null;
   const startMs = matchId ? await matchStartMs(matchId) : null;
   const now = Date.now();

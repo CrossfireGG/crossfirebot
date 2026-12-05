@@ -240,7 +240,7 @@ export const commands = [
       subcommand
         .setName('mainstream')
         .setDescription('Put a match on the main stream, change its stream or crew, or take it off')
-        .addStringOption((option) => option.setName('match').setDescription('FACEIT matchroom link (leave empty inside the match channel)').setRequired(false))
+        .addStringOption((option) => option.setName('match').setDescription('FACEIT matchroom link(s), several at once is fine. Empty: this match channel, or pick from a list').setRequired(false))
         .addStringOption((option) => option.setName('stream').setDescription('Which CROSSFIRE stream (default: the first one)').setRequired(false).setAutocomplete(true))
         .addStringOption((option) => option.setName('caster1').setDescription('Caster 1 (needed to post the crew); suggestions show who is free').setRequired(false).setAutocomplete(true))
         .addStringOption((option) => option.setName('producer').setDescription('Producer (needed to post the crew); suggestions show who is free').setRequired(false).setAutocomplete(true))

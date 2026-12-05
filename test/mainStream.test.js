@@ -4,7 +4,37 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { buildRequestIpMessage, parseMainStreamCommand, parseSendIpCommand, sendIpTarget } from '../src/streamRequest.js';
+import {
+  buildRequestIpMessage,
+  mainStreamPickerOptions,
+  parseFaceitMatchRoomLinks,
+  parseMainStreamCommand,
+  parseSendIpCommand,
+  sendIpTarget
+} from '../src/streamRequest.js';
+
+const ROOM_A = '1-0a1b2c3d-0000-4000-8000-00000000000a';
+const ROOM_B = '1-0a1b2c3d-0000-4000-8000-00000000000b';
+
+test('several matchroom links in one /cf mainstream match: option', () => {
+  const text = `https://www.faceit.com/en/cs2/room/${ROOM_A}, <https://www.faceit.com/en/cs2/room/${ROOM_B}/scoreboard>\nhttps://www.faceit.com/en/cs2/room/${ROOM_A}`;
+  const { links, invalid } = parseFaceitMatchRoomLinks(text);
+  assert.deepEqual(links.map((link) => link.matchId), [ROOM_A, ROOM_B], 'in order, repeats dropped');
+  assert.equal(links[1].url, `https://www.faceit.com/en/cs2/room/${ROOM_B}`);
+  assert.deepEqual(invalid, []);
+  assert.deepEqual(parseFaceitMatchRoomLinks(`https://www.faceit.com/en/cs2/room/${ROOM_A} tonight`).invalid, ['tonight']);
+  assert.deepEqual(parseFaceitMatchRoomLinks(''), { links: [], invalid: [] });
+});
+
+test('the /cf mainstream picker lists upcoming matches not on the main stream, soonest first', () => {
+  const options = mainStreamPickerOptions([
+    { matchId: ROOM_A, matchup: 'Alpha vs Bravo', round: 'Upper Bracket - Round 5', startIso: '2026-12-05T02:30:00.000Z', mainStream: false },
+    { matchId: ROOM_B, matchup: 'Charlie vs Delta', round: null, startIso: '2026-12-05T01:00:00.000Z', mainStream: true }
+  ]);
+  assert.deepEqual(options, [{ label: 'Alpha vs Bravo', description: 'Fri, Dec 4 · 9:30 PM ET · Upper Bracket - Round 5', value: ROOM_A }]);
+  const many = Array.from({ length: 30 }, (_, index) => ({ matchId: `m${index}`, matchup: `Team ${index}`, startIso: '2026-12-05T02:30:00.000Z' }));
+  assert.equal(mainStreamPickerOptions(many).length, 25, 'a select menu holds 25');
+});
 
 test('parseMainStreamCommand accepts the main stream spellings', () => {
   assert.deepEqual(parseMainStreamCommand('!request mainstream https://www.faceit.com/en/cs2/room/1-abc'), { rest: 'https://www.faceit.com/en/cs2/room/1-abc' });
