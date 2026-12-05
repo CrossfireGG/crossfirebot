@@ -607,12 +607,6 @@ export async function listAuditLog(filters = {}) {
   );
 }
 
-export async function hasPostedSclDemo(matchId, mapNumber, viewerUrl) {
-  const db = normalizeDb(await readDb());
-  const key = sclDemoKey(matchId, mapNumber, viewerUrl);
-  return Boolean(db.sclDemos[key]);
-}
-
 export async function savePostedSclDemo(matchId, map) {
   const db = normalizeDb(await readDb());
   const key = sclDemoKey(matchId, map.map_number, map.viewer_url);

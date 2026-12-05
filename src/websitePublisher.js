@@ -92,42 +92,54 @@ export class HttpWebsitePublisher {
   }
 
   async publish(request, context = {}) {
-    const payload = buildWebsitePayload(request, context);
-    const headers = {
-      Authorization: `Bearer ${this.apiKey}`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': `caster-request-${request.id}`,
-      'User-Agent': 'crossfirebot-caster/1'
-    };
-    let lastError = 'unknown error';
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
-      try {
-        const response = await this.fetchImpl(this.endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(this.timeoutMs)
-        });
-        const body = String(await response.text().catch(() => '')).slice(0, 300);
-        if (response.status >= 200 && response.status < 300) {
-          return { ok: true, websiteId: extractWebsiteId(body), error: null };
-        }
-        lastError = `HTTP ${response.status}: ${body || '<empty body>'}`;
-        if (!RETRYABLE_STATUSES.has(response.status)) {
-          this.log.warn?.(`[Website] rejected request ${request.id} (no retry): ${lastError}`);
-          return { ok: false, websiteId: null, error: lastError };
-        }
-      } catch (error) {
-        lastError = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-          ? `Timed out after ${this.timeoutMs}ms`
-          : `${error?.name || 'Error'}: ${error?.message || error}`;
-      }
-      this.log.warn?.(`[Website] publish attempt ${attempt}/${this.maxAttempts} for ${request.id} failed: ${lastError}`);
-      if (attempt < this.maxAttempts) await this.sleep(2 ** attempt * 1000);
-    }
-    return { ok: false, websiteId: null, error: lastError };
+    const result = await postJsonWithRetries({
+      endpoint: this.endpoint,
+      payload: buildWebsitePayload(request, context),
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        'Idempotency-Key': `caster-request-${request.id}`,
+        'User-Agent': 'crossfirebot-caster/1'
+      },
+      label: `request ${request.id}`,
+      timeoutMs: this.timeoutMs,
+      maxAttempts: this.maxAttempts,
+      fetchImpl: this.fetchImpl,
+      log: this.log,
+      sleep: this.sleep
+    });
+    return { ok: result.ok, websiteId: result.ok ? extractWebsiteId(result.body) : null, error: result.error };
   }
 }
+
+// POSTs JSON to the site. 5xx, 429 and timeouts are tried again (after 2 s, 4 s, ...) up to
+// maxAttempts times; any other 4xx is final. Returns { ok, status, body, error }. The veto
+// publisher (src/vetoPublisher.js) uses it too.
+export async function postJsonWithRetries({ endpoint, payload, headers = {}, label, timeoutMs, maxAttempts, fetchImpl, log = console, sleep = defaultSleep }) {
+  let lastError = 'unknown error';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const body = String(await response.text().catch(() => '')).slice(0, 300);
+      if (response.status >= 200 && response.status < 300) return { ok: true, status: response.status, body, error: null };
+      lastError = `HTTP ${response.status}: ${body || '<empty body>'}`;
+      if (!RETRYABLE_STATUSES.has(response.status)) {
+        log.warn?.(`[Website] rejected ${label} (no retry): ${lastError}`);
+        return { ok: false, status: response.status, body, error: lastError };
+      }
+    } catch (error) {
+      lastError = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+        ? `Timed out after ${timeoutMs}ms`
+        : `${error?.name || 'Error'}: ${error?.message || error}`;
+    }
+    log.warn?.(`[Website] publish attempt ${attempt}/${maxAttempts} for ${label} failed: ${lastError}`);
+    if (attempt < maxAttempts) await sleep(2 ** attempt * 1000);
+  }
+  return { ok: false, status: null, body: '', error: lastError };
 
 function extractWebsiteId(body) {
   try {

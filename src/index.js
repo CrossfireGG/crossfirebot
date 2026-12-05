@@ -125,6 +125,7 @@ import { arenaTeams } from './arenaLogic.js';
 import {
   LEGACY_SEASON_SEED,
   PLAYOFF_ROUND_NAMES,
+  SEASON7_PLAYOFF_ROUND_MIGRATIONS,
   SEASON7_PLAYOFF_ROUNDS,
   currentSeason,
   easternDateKey,
@@ -136,6 +137,7 @@ import {
   formatSeasonRange,
   makeSeasonId,
   mergeMissingSeasonRounds,
+  migrateSeasonRounds,
   parseRoundsText,
   parseSeasonDate,
   planDeleteSeason,
@@ -284,7 +286,10 @@ import {
   LEAGUE_TICKET_KINDS,
   leagueTicketKind
 } from './tickets.js';
-import { buildRoundup, buildSocialCard, buildSocialResultCard, matchTopPlayer, normalizeHandle, teamSocials } from './socialInfo.js';
+import {
+  buildAddedCard, buildChangeCard, buildRemovedCard, buildRoundup, buildSocialCard, buildSocialResultCard, communityFacts,
+  describeCommunityChanges, describeMainStreamChanges, mainStreamFacts, matchTopPlayer, normalizeHandle, teamSocials
+} from './socialInfo.js';
 import { buildPrepPack, compactBotVeto, compactFaceitVeto, compactMatchStats, faceitVetoUnderway, findTeamInfo, matchTimeMs as prepMatchTimeMs, parseTeamInfoRows, prepSignature, seasonSources, teamKey, vetoSummary } from './prepPack.js';
 import {
   STAT_ROLES,
@@ -314,12 +319,14 @@ import {
   weekKeys
 } from './availability.js';
 import { createWebsitePublisher } from './websitePublisher.js';
+import { createVetoPublisher } from './vetoPublisher.js';
 import { buildMainStreamSheetRow, buildScheduleSheetRow, buildStreamLinkSheetRow, createScheduleSheet } from './scheduleSheet.js';
 import { isAuthorizedStaffMember, parseForceDirective } from './operationsPolicy.js';
 import { installDiscordContentGuard, splitDiscordContent } from './discordLimits.js';
 
 const config = getConfig();
 const websitePublisher = createWebsitePublisher(config);
+const vetoPublisher = createVetoPublisher(config, { getStoredMatch });
 const scheduleSheet = createScheduleSheet(config);
 const lockPath = path.resolve('bot.lock');
 claimSingleInstance(lockPath);
@@ -526,7 +533,8 @@ const vetoBot = createVetoBot({
     teamMappingScope,
     truncateDiscordMessage,
     upsertMatchIntroMessage
-  }
+  },
+  vetoPublisher
 });
 // Playoff bracket picks from the website (src/picks.js): /picks, lock reminders, standings.
 const picks = createPicks({ client, config, finishedGames: countFinishedPlayoffGames });
@@ -567,6 +575,9 @@ client.once(Events.ClientReady, async () => {
     });
   }
   console.log(`Website publisher: ${websitePublisher.mode}${config.websiteEndpoint ? ` -> ${config.websiteEndpoint}` : ' (set WEBSITE_ENDPOINT to publish approvals)'}`);
+  console.log(`Veto website: ${vetoPublisher.mode === 'http' ? `sending each veto to ${vetoPublisher.endpoint}` : 'off (set VETO_WEBSITE_ENDPOINT to send vetoes to the website)'}`);
+  // The site catches up on every veto the bot has (in the background).
+  listVetoes().then((vetoes) => vetoPublisher.publishAll(vetoes)).catch((error) => console.error('Veto website catch-up failed:', error));
   console.log(`Schedule sheet: ${scheduleSheet.mode}${config.scheduleSheetWebhookUrl ? '' : ' (set SCHEDULE_SHEET_WEBHOOK_URL to log schedules to Google Sheets)'}`);
   await auditStreamChannelPermissions().catch((error) => console.error('Stream channel audit failed:', error));
   await recoverStreamRequestsOnStartup().catch((error) => console.error('Stream request recovery failed:', error));
@@ -726,6 +737,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('crew_stream:')) {
       await handleCrewStreamSelect(interaction);
+      return;
+    }
+    if (interaction.isButton() && (interaction.customId.startsWith('crew_remove:') || interaction.customId.startsWith('crew_remove_yes:') || interaction.customId === 'crew_remove_no')) {
+      await handleCrewRemoveButton(interaction);
       return;
     }
     if (interaction.isButton() && /^crew_import(_cancel)?(:|$)/.test(interaction.customId)) {
@@ -1171,18 +1186,20 @@ async function loadSeasons() {
   const seasons = await listSeasons();
   const season7 = findSeasonByRef(seasons, 'season-7');
   const merged = mergeMissingSeasonRounds(season7, SEASON7_PLAYOFF_ROUNDS, { endDate: '2026-12-13' });
-  if (merged.added.length) {
+  const migrated = migrateSeasonRounds(merged.season, SEASON7_PLAYOFF_ROUND_MIGRATIONS, SEASON7_PLAYOFF_ROUNDS);
+  if (merged.added.length || migrated.updated.length) {
     const result = await updateSeasons((items) => planUpdateSeason(items, season7.id, {
-      endDate: merged.season.endDate,
-      rounds: merged.season.rounds
+      endDate: migrated.season.endDate,
+      rounds: migrated.season.rounds
     }));
     if (!result?.error) {
-      console.log(`[Season] Added ${merged.added.length} Season 7 playoff round(s).`);
+      console.log(`[Season] Added ${merged.added.length} and updated ${migrated.updated.length} Season 7 playoff round(s).`);
       await appendAuditLog({
         type: 'season_playoff_rounds_migrated',
         seasonId: season7.id,
         roundCount: merged.added.length,
-        rounds: merged.added.map((round) => round.name)
+        rounds: merged.added.map((round) => round.name),
+        updatedRounds: migrated.updated
       });
     }
   }
@@ -5189,7 +5206,10 @@ function mainStreamUrlFor(coverage) {
   return coverage?.streamUrl || config.mainStreamUrls[0] || null;
 }
 
-// The controls on the `/cf mainstream` reply: which official stream it is on, and the crew form.
+// The controls under the Schedule post and on the `/cf mainstream` reply: which official stream it
+// is on, the crew form, and taking the match off the main stream. Staff only (each handler checks).
+const SCHEDULE_POST_CONTROLS = 1;
+
 function mainStreamControls(coverage) {
   const rows = [];
   const selected = mainStreamUrlFor(coverage);
@@ -5210,8 +5230,46 @@ function mainStreamControls(coverage) {
     .setCustomId(`crew_open:${coverage.matchId}`)
     .setLabel(edit ? 'Edit production crew' : 'Add production crew')
     .setEmoji('🎬')
-    .setStyle(edit ? ButtonStyle.Secondary : ButtonStyle.Primary)));
+    .setStyle(edit ? ButtonStyle.Secondary : ButtonStyle.Primary),
+  new ButtonBuilder()
+    .setCustomId(`crew_remove:${coverage.matchId}`)
+    .setLabel('Take off main stream')
+    .setStyle(ButtonStyle.Danger)));
   return rows;
+}
+
+// "Take off main stream": asks first, then does what `/cf mainstream remove:True` does.
+async function handleCrewRemoveButton(interaction) {
+  if (interaction.customId === 'crew_remove_no') {
+    await interaction.update({ content: 'Left on the main stream.', components: [] });
+    return;
+  }
+  if (!canManageStreamRequests(interaction.member)) {
+    await interaction.reply({ content: 'Only admins/stream staff can take a match off the main stream.', ephemeral: true });
+    return;
+  }
+  const confirmed = interaction.customId.startsWith('crew_remove_yes:');
+  const matchId = interaction.customId.slice(interaction.customId.indexOf(':') + 1);
+  const coverage = await getMainStreamCoverage(matchId);
+  if (!coverage) {
+    const gone = { content: 'That match is not on the main stream anymore.', components: [] };
+    await (confirmed ? interaction.update(gone) : interaction.reply({ ...gone, ephemeral: true }));
+    return;
+  }
+  if (!confirmed) {
+    await interaction.reply({
+      content: `Take **${coverage.matchup}** off the main stream? The Schedule post is deleted and the crew, the teams and the Social Media team are told.`,
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`crew_remove_yes:${matchId}`).setLabel('Yes, take it off').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('crew_remove_no').setLabel('Never mind').setStyle(ButtonStyle.Secondary)
+      )],
+      ephemeral: true
+    });
+    return;
+  }
+  await interaction.update({ content: `Taking **${coverage.matchup}** off the main stream…`, components: [] });
+  const lines = await removeMainStreamCoverage(coverage, interaction.user.id);
+  await interaction.editReply({ content: lines.filter(Boolean).join('\n').slice(0, 2000), allowedMentions: { parse: [] } });
 }
 
 // The stream dropdown: saves the pick and updates the schedule post and the teams' notice if they
@@ -5442,14 +5500,8 @@ async function dmRemovedCrewMembers(matchId, previousCrew) {
   ].filter(Boolean).join(' ');
 }
 
-// Posts the schedule message, or edits the one already posted for this match.
-async function publishMainStreamSchedulePost(coverage) {
-  const channelId = config.productionScheduleChannelId;
-  if (!channelId) return { ok: false, line: '⚠️ Crew saved, but no schedule channel is set (`PRODUCTION_SCHEDULE_CHANNEL_ID`).' };
-  const channel = await client.channels.fetch(channelId).catch(() => null);
-  if (!channel?.isTextBased?.()) return { ok: false, line: `⚠️ Crew saved, but I can't post in <#${channelId}>.` };
-  const scheduleIso = await approvedScheduleIso(coverage.matchId);
-  const content = buildMainStreamSchedulePost({
+function mainStreamSchedulePostContent(coverage, scheduleIso) {
+  return buildMainStreamSchedulePost({
     teamA: coverage.teamA,
     teamB: coverage.teamB,
     matchup: coverage.matchup,
@@ -5458,13 +5510,27 @@ async function publishMainStreamSchedulePost(coverage) {
     crew: coverage.crew,
     streamUrl: mainStreamUrlFor(coverage)
   });
+}
+
+// Posts the schedule message, or edits the one already posted for this match. `editOnly` (the
+// change watcher) never posts a new one: a post staff deleted by hand stays deleted.
+async function publishMainStreamSchedulePost(coverage, { editOnly = false } = {}) {
+  const channelId = config.productionScheduleChannelId;
+  if (!channelId) return { ok: false, line: '⚠️ Crew saved, but no schedule channel is set (`PRODUCTION_SCHEDULE_CHANNEL_ID`).' };
+  const channel = await client.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased?.()) return { ok: false, line: `⚠️ Crew saved, but I can't post in <#${channelId}>.` };
+  const scheduleIso = await approvedScheduleIso(coverage.matchId);
+  const content = mainStreamSchedulePostContent(coverage, scheduleIso);
+  // What the post says now, so the change watcher can tell when it has gone stale.
+  const posted = { schedulePostContent: content, schedulePostIso: scheduleIso || null, schedulePostControls: SCHEDULE_POST_CONTROLS };
+  const components = mainStreamControls(coverage);
   const pings = { parse: [], users: crewUserIds(coverage.crew) };
   try {
     const existing = coverage.scheduleMessageId && coverage.scheduleChannelId === channel.id
       ? await channel.messages.fetch(coverage.scheduleMessageId).catch(() => null)
       : null;
     if (existing) {
-      await existing.edit({ content, allowedMentions: { parse: [] } });
+      await existing.edit({ content, components, allowedMentions: { parse: [] } });
       // Editing a message never notifies anyone, so people added since the last ping get a short ping.
       const pinged = new Set(coverage.schedulePingedUserIds || crewUserIds(coverage.crew));
       const added = crewUserIds(coverage.crew).filter((id) => !pinged.has(id));
@@ -5474,14 +5540,18 @@ async function publishMainStreamSchedulePost(coverage) {
           allowedMentions: { parse: [], users: added }
         }).catch(() => null);
       }
-      const updated = await saveMainStreamCoverage(coverage.matchId, { schedulePingedUserIds: [...pinged, ...added] });
+      const updated = await saveMainStreamCoverage(coverage.matchId, { ...posted, schedulePingedUserIds: [...pinged, ...added] });
       const dmLine = await dmNewCrewMembers(updated, { postUrl: existing.url, scheduleIso });
-      return { ok: true, line: [`✏️ Updated the schedule post in <#${channel.id}>${added.length ? ' and pinged the new crew' : ''}: ${existing.url}`, dmLine].filter(Boolean).join('\n') };
+      return { ok: true, url: existing.url, line: [`✏️ Updated the schedule post in <#${channel.id}>${added.length ? ' and pinged the new crew' : ''}: ${existing.url}`, dmLine].filter(Boolean).join('\n') };
     }
-    const message = await channel.send({ content, allowedMentions: pings });
-    const posted = await saveMainStreamCoverage(coverage.matchId, { scheduleChannelId: channel.id, scheduleMessageId: message.id, schedulePingedUserIds: crewUserIds(coverage.crew), crewDmedUserIds: coverage.crewDmedUserIds || [] });
-    const dmLine = await dmNewCrewMembers(posted, { postUrl: message.url, scheduleIso });
-    return { ok: true, line: [`📅 Posted the match in <#${channel.id}> and pinged the crew: ${message.url}`, dmLine].filter(Boolean).join('\n') };
+    if (editOnly) {
+      await saveMainStreamCoverage(coverage.matchId, posted);
+      return { ok: false, line: 'The schedule post is gone, so it was not updated.' };
+    }
+    const message = await channel.send({ content, components, allowedMentions: pings });
+    const saved = await saveMainStreamCoverage(coverage.matchId, { ...posted, scheduleChannelId: channel.id, scheduleMessageId: message.id, schedulePingedUserIds: crewUserIds(coverage.crew), crewDmedUserIds: coverage.crewDmedUserIds || [] });
+    const dmLine = await dmNewCrewMembers(saved, { postUrl: message.url, scheduleIso });
+    return { ok: true, url: message.url, line: [`📅 Posted the match in <#${channel.id}> and pinged the crew: ${message.url}`, dmLine].filter(Boolean).join('\n') };
   } catch (error) {
     console.error(`Main stream schedule post failed for ${coverage.matchId}:`, error);
     return { ok: false, line: `⚠️ Crew saved, but posting failed: ${error?.message || error}` };
@@ -5858,7 +5928,12 @@ async function refreshStreamRequestStaffMessage(request) {
   }).catch(() => null);
 }
 
+// While a match is on the main stream its community casters get no IP: no prompt, no DM, nothing
+// saved for them. (The official Twitch link is not an IP and can still be sent.)
+const NO_CASTER_IP_ON_MAIN_STREAM = 'This match is on the main stream, so community casters do not get an IP. For the main stream\'s own IP use the **Main Stream Connection Needed** prompt or `!sendip FACEIT_MATCHROOM_LINK main IP:PORT`.';
+
 async function sendStreamDeliveryPrompt(matchId, force = false) {
+  if (await getMainStreamCoverage(matchId)) return false;
   const channel = ipChannelId()
     ? await client.channels.fetch(ipChannelId()).catch(() => null)
     : null;
@@ -5912,6 +5987,10 @@ async function handleStreamDeliveryOpen(interaction) {
   // Main stream prompts posted before the main stream had its own IP used the `cstv` button.
   const type = buttonType === 'cstv' && interaction.message?.embeds?.[0]?.title === 'Main Stream Connection Needed' ? 'main' : buttonType;
   const address = type === 'cstv' || type === 'main';
+  if (type === 'cstv' && await getMainStreamCoverage(matchId)) {
+    await interaction.reply({ content: NO_CASTER_IP_ON_MAIN_STREAM, ephemeral: true });
+    return;
+  }
   const modal = new ModalBuilder()
     .setCustomId(`stream_delivery_submit:${type}:${matchId}`)
     .setTitle(type === 'main' ? 'Main Stream CSTV Connect' : address ? 'Submit CSTV Connect' : 'Submit Twitch Link')
@@ -5959,6 +6038,10 @@ async function handleStreamDeliverySubmit(interaction) {
     return;
   }
   const result = await deliverStreamConnection(matchId, type, delivery.value, interaction.user.id);
+  if (result.blocked) {
+    await interaction.editReply(NO_CASTER_IP_ON_MAIN_STREAM);
+    return;
+  }
   await interaction.message?.edit({ components: [] }).catch(() => null);
   await interaction.editReply([
     `Sent the ${type === 'cstv' ? 'CSTV connect' : 'Twitch link'} to ${result.delivered}/${result.casterCount} approved caster(s).`,
@@ -5989,6 +6072,10 @@ function cstvPasswordNote(delivery) {
 // caster, including casters whose FACEIT link could not be verified at submit time
 // and casters whose website publish is still failing.
 async function deliverStreamConnection(matchId, type, value, actorId) {
+  if (type !== 'twitch' && await getMainStreamCoverage(matchId)) {
+    await appendAuditLog({ type: 'stream_connection_blocked_main_stream', actorId, matchId }).catch(() => null);
+    return { blocked: true, delivered: 0, casterCount: 0, requests: [], requestIpPosted: false, failedCasterIds: [] };
+  }
   const { requests, recipients } = selectConnectionRecipients(await listStreamRequests(), matchId);
   let delivered = 0;
   const deliveryByCaster = new Map();
@@ -6009,7 +6096,6 @@ async function deliverStreamConnection(matchId, type, value, actorId) {
   const failedCasterIds = [...deliveryByCaster].filter(([, sent]) => !sent).map(([casterId]) => casterId);
   await appendAuditLog({ type: 'stream_connection_delivered', actorId, matchId, delivered, requestCount: requests.length, failedCasterIds });
   // The official Twitch link is not connection details, so only CSTV/custom go to #request-ip.
-  // This is the community casters' IP only; the main stream's is entered separately.
   let requestIpPosted = false;
   if (type !== 'twitch') {
     await saveMatchConnection(matchId, { type, value, sentAt: new Date().toISOString(), sentBy: actorId });
@@ -6050,8 +6136,8 @@ async function disableStreamDeliveryPrompts(requests) {
 // as covered by the official broadcast. The bot cannot read the server IP from FACEIT,
 // so it forwards what staff enter as the main stream's IP (its own prompt, or
 // `!sendip <link> main`): already entered -> posted to REQUEST_IP_CHANNEL_ID now; not yet ->
-// posted the moment it is entered. The community casters' IP is a different one and never
-// goes to the crew.
+// posted the moment it is entered. While a match is on the main stream its community casters get
+// no IP.
 
 // Puts a match on the main stream: teams' notice, sheet link and colour, and the main stream IP in
 // #request-ip (now if entered, or as soon as it is). Returns the saved coverage and lines for the staff reply.
@@ -6081,8 +6167,18 @@ async function startMainStreamCoverage({ matchId, faceitUrl: givenUrl = null, st
     lines.push(`Staff will be asked for it in <#${ipChannelId()}> at match time. To send it sooner: \`!sendip FACEIT_MATCHROOM_LINK main IP:PORT\`.`);
     lines.push(`It will be posted in <#${config.requestIpChannelId}> as soon as it is entered.`);
   }
-  if (selectConnectionRecipients(await listStreamRequests(), matchId).recipients.length) {
-    lines.push('🎙️ This match has approved community casters. They keep their own IP from the caster prompt; it is never posted for the crew.');
+  const casterRequests = selectConnectionRecipients(await listStreamRequests(), matchId).requests;
+  if (casterRequests.length) {
+    // An open caster prompt loses its buttons; it comes back if the match is taken off the main stream.
+    const prompted = casterRequests.filter((request) => request.deliveryPromptMessageId && !request.deliverySentAt);
+    await disableStreamDeliveryPrompts(prompted).catch(() => null);
+    for (const request of prompted) {
+      await updateStreamRequest(request.id, { deliveryPromptSentAt: null, deliveryPromptMessageId: null }, STREAM_CONNECTION_STATUSES);
+    }
+    const alreadySent = casterRequests.some((request) => request.deliverySentAt && request.deliveryType !== 'twitch');
+    lines.push(alreadySent
+      ? '🎙️ ⚠️ This match has approved community casters and an IP was already DMed to them before it went on the main stream. No further IP will go to them.'
+      : '🎙️ This match has approved community casters. They will not get an IP while it is on the main stream.');
   }
   lines.push(await postMainStreamCoverageNotice(coverage, { stored }));
   return { coverage, lines };
@@ -6195,6 +6291,9 @@ async function removeMainStreamCoverage(coverage, actorId) {
   const matchId = coverage.matchId;
   await deleteMainStreamCoverage(matchId);
   await appendAuditLog({ type: 'main_stream_removed', actorId, matchId }).catch(() => null);
+  if (await announceMainStreamRemoved(coverage).catch((error) => console.error('[Social] removal notice failed:', error.message || error))) {
+    lines.push(`Told the Social Media team in <#${config.socialChannelId}>.`);
+  }
   const communityCasters = (await listStreamRequests({ matchId })).filter((request) => STREAM_CONNECTION_STATUSES.includes(request.status)).length;
   const crewIds = crewUserIds(coverage.crew || {});
 
@@ -6218,7 +6317,7 @@ async function removeMainStreamCoverage(coverage, actorId) {
       const deleted = await message.delete().then(() => true).catch(() => false);
       if (!deleted) {
         const original = message.content.replace(/^❌ \*\*CANCELLED: no longer on the main stream\*\*\n\n/, '');
-        await message.edit({ content: `❌ **CANCELLED: no longer on the main stream**\n\n${original}`.slice(0, 2000), allowedMentions: { parse: [] } }).catch(() => null);
+        await message.edit({ content: `❌ **CANCELLED: no longer on the main stream**\n\n${original}`.slice(0, 2000), components: [], allowedMentions: { parse: [] } }).catch(() => null);
       }
       if (crewIds.length) {
         await channel.send({
@@ -6308,9 +6407,8 @@ function ipChannelId() {
   return config.requestIpChannelId || config.streamRequestChannelId || null;
 }
 
-// Posts one of the match's IPs to #request-ip: the community casters' (`mainStream` false; every
-// IP staff enter for casters on any match) or the main stream's (for the crew, pinging them). The
-// two are different IPs, so the casters' one never pings the crew or counts as the main stream's.
+// Posts a match's IP to #request-ip: the casters' (`mainStream` false; a match not on the main
+// stream) or the main stream's (for the crew, pinging them).
 async function postConnectionToRequestIp(matchId, { mainStream = false, requests = [], delivered = 0, casterCount = 0 } = {}) {
   if (!config.requestIpChannelId) return false;
   const connection = mainStream ? await getMainStreamConnection(matchId) : await getMatchConnection(matchId);
@@ -6328,7 +6426,7 @@ async function postConnectionToRequestIp(matchId, { mainStream = false, requests
   const message = await channel.send({
     content: buildRequestIpMessage({
       matchup, faceitUrl, value: connection.value, enteredBy: connection.sentBy,
-      mainStream, community: !mainStream && Boolean(coverage), casterCount, delivered, crewIds
+      mainStream, casterCount, delivered, crewIds
     }),
     allowedMentions: { parse: [], users: crewIds }
   }).catch(() => null);
@@ -6356,6 +6454,7 @@ function failedDmLine(casterIds) {
 async function sendSavedConnectionToNewCaster(request) {
   const roomId = requestRoomId(request);
   if (!roomId || request.deliverySentAt || request.terminalNotifiedAt) return null;
+  if (await getMainStreamCoverage(roomId)) return 'This match is on the main stream, so no IP is sent to the caster.';
   const connection = await getMatchConnection(roomId);
   if (!connection?.value) return null;
   const sent = await dmStreamRequester(request, buildConnectionDm({ matchup: request.matchup, type: connection.type, value: connection.value }));
@@ -6376,13 +6475,16 @@ async function handleSendIp(message, content) {
     await message.reply('Only authorized staff can send caster connection details.');
     return;
   }
-  // `!sendip <link> [main|community] [IP:PORT or instructions]`. A match on the main stream with
-  // community casters has two different IPs; without `main` or `community` the bot picks (sendIpTarget).
+  // `!sendip <link> [main|community] [IP:PORT or instructions]`. On a main stream match the IP is
+  // always the main stream's (sendIpTarget); asking for `community` there is refused.
   const command = parseSendIpCommand(content);
   const parsed = parseFaceitMatchRoomLink(command.faceitUrl);
   const coverage = parsed ? await getMainStreamCoverage(parsed.matchId) : null;
-  const casterCount = parsed ? selectConnectionRecipients(await listStreamRequests(), parsed.matchId).recipients.length : 0;
-  const target = sendIpTarget({ requested: command.target, onMainStream: Boolean(coverage), casterCount });
+  const target = sendIpTarget({ requested: command.target, onMainStream: Boolean(coverage) });
+  if (coverage && target === 'community') {
+    await message.reply(NO_CASTER_IP_ON_MAIN_STREAM);
+    return;
+  }
   if (parsed && !command.deliveryText) {
     if (target === 'main') {
       const claimed = coverage ? await claimMainStreamDeliveryPrompt(parsed.matchId, true) : null;
@@ -6417,17 +6519,16 @@ async function handleSendIp(message, content) {
   }
   const result = await deliverStreamConnection(parsed.matchId, delivery.address ? 'cstv' : 'custom', delivery.value, message.author.id);
   const postedLine = `${result.requestIpPosted ? ` Posted in <#${config.requestIpChannelId}>.` : ''}${passwordNote ? ` ${passwordNote}` : ''}`;
-  const mainStreamLine = coverage ? 'This match is also on the main stream; its IP is separate: `!sendip FACEIT_MATCHROOM_LINK main IP:PORT`.' : null;
   if (!result.requests.length) {
     await message.channel.send({
-      content: [`No approved caster requests were found for that FACEIT matchroom. Saved as the community casters' IP, so casters approved later get it.${postedLine}`, mainStreamLine].filter(Boolean).join(' '),
+      content: `No approved caster requests were found for that FACEIT matchroom. Saved as the community casters' IP, so casters approved later get it.${postedLine}`,
       allowedMentions: { parse: [] }
     }).catch(() => null);
     return;
   }
   await disableStreamDeliveryPrompts(result.requests);
   await message.channel.send({
-    content: [`Sent the community casters' connection details to ${result.delivered}/${result.casterCount} approved caster(s).${postedLine}`, failedDmLine(result.failedCasterIds), mainStreamLine].filter(Boolean).join(' '),
+    content: [`Sent the community casters' connection details to ${result.delivered}/${result.casterCount} approved caster(s).${postedLine}`, failedDmLine(result.failedCasterIds)].filter(Boolean).join(' '),
     allowedMentions: { parse: [] }
   }).catch(() => null);
 }
@@ -6766,10 +6867,6 @@ function recoverableMatchChannelNames(match) {
     const matchName = normalizeDiscordChannelName(name);
     return [groupPrefix, matchName].filter(Boolean).join('-').slice(0, 90);
   });
-}
-
-function recoverableMatchChannelName(match) {
-  return recoverableMatchChannelNames(match)[0];
 }
 
 function channelLooksLikeMatch(channel, match) {
@@ -7198,7 +7295,23 @@ async function handleAdminScheduleDecision(interaction, approved) {
   const [, proposalId, channelId] = interaction.customId.split(':');
   const beforeDecision = proposalId ? await getScheduleProposal(proposalId) : null;
   if (beforeDecision?.adminApproved || beforeDecision?.adminDenied) {
-    await interaction.editReply(`This schedule request was already ${beforeDecision.adminApproved ? 'approved' : 'denied'}.`);
+    if (beforeDecision.adminApproved) {
+      await interaction.editReply('This schedule request was already approved. Retrying the Google Sheet sync now...');
+      const stored = await getStoredMatch(beforeDecision.matchId)
+        || await findStoredMatchFromAdminMessage(interaction.message, channelId);
+      const sheetWarning = stored
+        ? await logScheduleToSheet({
+            stored,
+            proposal: beforeDecision,
+            approvedBy: beforeDecision.approvedBy || interaction.user.id,
+            acceptedBy: beforeDecision.acceptedBy || null
+          })
+        : 'The Google Sheet was not updated because I could not find the saved match.';
+      const sheetNote = sheetWarning ? ` ${sheetWarning}` : ' The Google Sheet row was synced.';
+      await interaction.editReply(`This schedule request was already approved.${sheetNote}`);
+    } else {
+      await interaction.editReply('This schedule request was already denied.');
+    }
     return;
   }
   const proposal = approved
@@ -7256,18 +7369,20 @@ async function handleAdminScheduleDecision(interaction, approved) {
       newTime: proposal?.scheduledAt || null,
       reason: proposal?.overrideReason || null
     });
-    await runOperationsTick().catch((error) => console.error('Veto reminder update failed:', error));
     await interaction.message.react('✅').catch(() => null);
     const missingProposalNote = proposal ? '' : ' I could not find the saved schedule request, so I used the admin message/match channel fallback.';
     const missingChannelNote = matchChannel ? '' : ' I could not find the match channel to mark yellow.';
     const renameFailureNote = renameResult?.error
       ? ` Discord blocked the channel rename: ${renameResult.error.message}`
       : '';
+    const replyPrefix = `Approved and reacted with a checkmark.${missingProposalNote}${missingChannelNote}${renameFailureNote}${faceitNote}`;
+    await interaction.editReply(`${replyPrefix} Syncing the Google Sheet now...`);
     const sheetWarning = stored
       ? await logScheduleToSheet({ stored, proposal, approvedBy: interaction.user.id, acceptedBy: proposal?.acceptedBy || null })
-      : null;
+      : 'The Google Sheet was not updated because I could not find the saved match.';
     const sheetNote = sheetWarning ? ` ${sheetWarning}` : '';
-    await interaction.editReply(`Approved and reacted with a checkmark.${missingProposalNote}${missingChannelNote}${renameFailureNote}${faceitNote}${sheetNote}`);
+    await interaction.editReply(`${replyPrefix}${sheetNote}`);
+    void runOperationsTick().catch((error) => console.error('Post-approval operations update failed:', error));
   } else {
     if (matchChannel && stored && proposal) {
       await saveMatch({
@@ -7754,6 +7869,1606 @@ async function refreshTicketAlert(ticket) {
 
 function ticketHeaderPayload(ticket) {
   const header = buildTicketHeader(ticket);
+  return {
+    embeds: [new EmbedBuilder().setTitle(header.title).setDescription(header.description).addFields(header.fields).setColor(header.color)],
+    components: ticketControls(ticket)
+  };
+
+async function refreshTicketHeader(ticket) {
+  const channel = ticket.channelId ? await client.channels.fetch(ticket.channelId).catch(() => null) : null;
+  const message = channel?.isTextBased?.() && ticket.headerMessageId ? await channel.messages.fetch(ticket.headerMessageId).catch(() => null) : null;
+  if (message) await message.edit(ticketHeaderPayload(ticket)).catch(() => null);
+  return channel;
+}
+
+// Creates the ticket channel and its header. Returns { ticket, channel } or { error }.
+async function openTicket({ guild, parentId, opener, topic, answers, priority, extra = {}, adminPings = false, note = null }) {
+  const ticket = await createTicket({
+    topic,
+    openerId: opener.id,
+    openerTag: opener.username,
+    answers,
+    priority: priority.priority,
+    priorityReason: priority.reason || null,
+    priorityOverride: false,
+    needsVerify: Boolean(priority.needsVerify),
+    guildId: guild.id,
+    ...extra
+  });
+  await guild.roles.fetch().catch(() => null);
+  const viewerRoleIds = [...(config.authorizedStaffRoleIds || []), ...(topic === 'arena' ? config.arenaTicketRoleIds : [])];
+  const staffRoleIds = [...new Set(viewerRoleIds)].filter((roleId) => guild.roles.cache.has(roleId));
+  const channel = await guild.channels.create({
+    name: ticketChannelName(topic, ticket.number, opener.username, topic === 'arena' ? arenaTicketKind(ticket.arenaKind)?.prefix : null),
+    type: ChannelType.GuildText,
+    parent: config.ticketCategoryId || parentId || null,
+    topic: `${ticketNumberText(ticket.number)} · ${ticketTopicLabel(ticket)} · opened by ${opener.username}`.slice(0, 1024),
+    permissionOverwrites: [
+      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+      { id: client.user.id, allow: TICKET_BOT_PERMS },
+      { id: opener.id, allow: TICKET_MEMBER_PERMS },
+      ...staffRoleIds.map((roleId) => ({ id: roleId, allow: [...TICKET_MEMBER_PERMS, PermissionFlagsBits.ManageMessages] }))
+    ]
+  }).catch((error) => {
+    console.error(`[Tickets] could not create the ticket channel: ${error.message || error}`);
+    return null;
+  });
+  if (!channel) {
+    await saveTicket(ticket.id, { status: 'failed' });
+    return { error: "I couldn't create the ticket channel (missing Manage Channels permission?). Please tell a staff member." };
+  }
+  // Staff pings go in the alert channel, not the ticket: Tournament Operations always, plus the
+  // on-duty admins (or the admin alert roles when nobody is marked free) for urgent tickets.
+  let adminPingUserIds = [];
+  let adminPingRoleIds = [];
+  if (adminPings) {
+    adminPingUserIds = await onDutyAdminIds();
+    if (!adminPingUserIds.length) adminPingRoleIds = config.adminAlertRoleIds;
+  }
+  const content = [
+    `<@${opener.id}>`,
+    adminPings ? '🔴 **Priority support:** this match is live or about to start, and the admins have been alerted.' : null,
+    note
+  ].filter(Boolean).join(' ');
+  const saved = await saveTicket(ticket.id, { channelId: channel.id, adminPingUserIds, adminPingRoleIds });
+  const header = await channel.send({ content, ...ticketHeaderPayload(saved), allowedMentions: { parse: [], users: [opener.id] } }).catch(() => null);
+  const final = await saveTicket(ticket.id, { headerMessageId: header?.id || null });
+  // Tell Tournament Operations (and, if urgent, the on-duty admins) a ticket needs help.
+  const alertChannelId = topic === 'arena' ? config.arenaTicketAlertChannelId : config.ticketAlertChannelId;
+  const alertChannel = alertChannelId ? await client.channels.fetch(alertChannelId).catch(() => null) : null;
+  let opened = final;
+  if (alertChannel?.isTextBased?.()) {
+    const alert = await alertChannel.send({
+      ...ticketAlertPayload(final),
+      allowedMentions: { parse: [], users: adminPingUserIds, roles: [...ticketAlertRolesFor(final), ...adminPingRoleIds] }
+    }).catch((error) => {
+      console.error(`[Tickets] alert for ${ticket.id} not posted: ${error.message || error}`);
+      return null;
+    });
+    if (alert) opened = await saveTicket(ticket.id, { alertChannelId: alertChannel.id, alertMessageId: alert.id }) || final;
+  }
+  await appendAuditLog({ type: 'ticket_opened', ticketId: ticket.id, topic, actorId: opener.id, priority: priority.priority }).catch(() => null);
+  return { ticket: opened, channel };
+}
+
+// The subject dropdown on the panel: League, Arena, Apply to Crossfire, General Support. League
+// and Arena show a second dropdown (what it's about); the other two go straight to their form.
+async function handleTicketTopic(interaction) {
+  if (config.ticketsStaffOnly && !isTicketStaff(interaction.member) && !isArenaTicketStaff(interaction.member)) {
+    await interaction.reply({ content: 'The new ticket system is being tested by staff right now. For now, please use the usual ticket channel.', ephemeral: true });
+    return;
+  }
+  const subject = interaction.values?.[0];
+  if (subject === 'league') {
+    const select = new StringSelectMenuBuilder()
+      .setCustomId('ticket_league_kind')
+      .setPlaceholder('What is it about?')
+      .addOptions(LEAGUE_TICKET_KINDS.map((kind) => ({ label: kind.label, description: kind.description.slice(0, 100), value: kind.value, emoji: kind.emoji })));
+    await interaction.update({
+      content: '🏆 **League.** What is it about?',
+      components: [new ActionRowBuilder().addComponents(select)]
+    });
+    return;
+  }
+  if (subject === 'arena') {
+    const select = new StringSelectMenuBuilder()
+      .setCustomId('ticket_arena_kind')
+      .setPlaceholder('What is it about?')
+      .addOptions(ARENA_TICKET_KINDS.map((kind) => ({ label: kind.label, description: kind.description.slice(0, 100), value: kind.value, emoji: kind.emoji })));
+    await interaction.update({
+      content: '🎮 **Arena.** What is it about?',
+      components: [new ActionRowBuilder().addComponents(select)]
+    });
+    return;
+  }
+  await startTopicTicket(interaction, subject);
+}
+
+// League: the second dropdown (a match / FACEIT issue, or a roster change).
+async function handleLeagueTicketKind(interaction) {
+  if (config.ticketsStaffOnly && !isTicketStaff(interaction.member) && !isArenaTicketStaff(interaction.member)) {
+    await interaction.reply({ content: 'The new ticket system is being tested by staff right now. For now, please use the usual ticket channel.', ephemeral: true });
+    return;
+  }
+  const kind = leagueTicketKind(interaction.values?.[0]);
+  if (!kind) {
+    await interaction.reply({ content: 'Pick an option from the list.', ephemeral: true });
+    return;
+  }
+  await startTopicTicket(interaction, kind.value);
+}
+
+// Opens the form for a topic ('support', 'apply', 'match', 'roster'), or for a captain's roster
+// change the ticket itself.
+async function startTopicTicket(interaction, topic) {
+  if (!ticketTopic(topic) || topic === 'arena') {
+    await interaction.reply({ content: 'Pick a topic from the list.', ephemeral: true });
+    return;
+  }
+  const open = (await listTickets({ status: 'open' })).find((ticket) => ticket.openerId === interaction.user.id && ticket.topic === topic);
+  if (open?.channelId && await client.channels.fetch(open.channelId).catch(() => null)) {
+    await interaction.reply({ content: `You already have an open ${ticketTopic(topic).label} ticket: <#${open.channelId}>.`, ephemeral: true });
+    return;
+  }
+  if (topic !== 'roster' || isTicketStaff(interaction.member)) {
+    await interaction.showModal(ticketModal(topic));
+    return;
+  }
+  // Roster Change: only captains (staff get the form above to name the team).
+  await interaction.deferReply({ ephemeral: true });
+  const found = await resolveCaptainTeam(interaction.user, interaction.member);
+  if (found.error) {
+    await interaction.editReply(found.error);
+    return;
+  }
+  const result = await openRosterTicket(interaction, found.team);
+  await interaction.editReply(result.error || `Your roster change ticket is open: <#${result.channel.id}>`);
+}
+
+// Arena / 10mans: the second dropdown (what it's about) opens that kind's form.
+async function handleArenaTicketKind(interaction) {
+  if (config.ticketsStaffOnly && !isTicketStaff(interaction.member) && !isArenaTicketStaff(interaction.member)) {
+    await interaction.reply({ content: 'The new ticket system is being tested by staff right now. For now, please use the usual ticket channel.', ephemeral: true });
+    return;
+  }
+  const kind = arenaTicketKind(interaction.values?.[0]);
+  if (!kind) {
+    await interaction.reply({ content: 'Pick an option from the list.', ephemeral: true });
+    return;
+  }
+  const open = (await listTickets({ status: 'open' })).find((ticket) => ticket.openerId === interaction.user.id && ticket.topic === 'arena' && ticket.arenaKind === kind.value);
+  if (open?.channelId && await client.channels.fetch(open.channelId).catch(() => null)) {
+    await interaction.reply({ content: `You already have an open **${kind.label}** ticket: <#${open.channelId}>.`, ephemeral: true });
+    return;
+  }
+  await interaction.showModal(arenaTicketModal(kind.value));
+}
+
+function arenaTicketModal(kind) {
+  const modal = new ModalBuilder().setCustomId(`ticket_form:arena:${kind}`);
+  const matchLink = (required) => ticketText('match', required ? 'FACEIT match link' : 'FACEIT match link (if you have it)', { required, placeholder: 'https://www.faceit.com/en/cs2/room/...' });
+  if (kind === 'report') {
+    return modal.setTitle('Arena: Report a player').addLabelComponents(
+      matchLink(true),
+      ticketText('who', 'Who are you reporting? (FACEIT names)', { max: 200, placeholder: 'One or more names, separated by commas' }),
+      ticketSelect('reason', 'Reason', ARENA_REPORT_REASONS),
+      ticketText('what', 'What happened?', { style: TextInputStyle.Paragraph, max: 1500, placeholder: 'Round numbers / timestamps help a lot' }),
+      ticketText('evidence', 'Clips or demo links (optional)', { required: false, style: TextInputStyle.Paragraph, max: 1000, placeholder: 'You can also post them in the ticket' })
+    );
+  }
+  if (kind === 'live') {
+    return modal.setTitle('Arena: Live game problem').addLabelComponents(
+      matchLink(false),
+      ticketSelect('problem', "What's wrong?", ARENA_LIVE_PROBLEMS),
+      ticketText('details', 'Details', { style: TextInputStyle.Paragraph, max: 1000, required: false })
+    );
+  }
+  if (kind === 'appeal') {
+    return modal.setTitle('Arena: Appeal').addLabelComponents(
+      ticketText('faceit', 'Your FACEIT name', { max: 120 }),
+      ticketSelect('type', 'What are you appealing?', ARENA_APPEAL_TYPES),
+      ticketText('when', 'When / which match (optional)', { required: false, max: 300, placeholder: 'Date, or the FACEIT match link' }),
+      ticketText('why', 'Why should it be lifted?', { style: TextInputStyle.Paragraph, max: 1500 })
+    );
+  }
+  return modal.setTitle('Arena: FACEIT link / voice help').addLabelComponents(
+    ticketText('faceit', 'Your FACEIT name or profile link', { max: 120 }),
+    ticketSelect('issue', "What's the problem?", ARENA_LINK_ISSUES),
+    ticketText('details', 'Details (optional)', { style: TextInputStyle.Paragraph, max: 1000, required: false })
+  );
+}
+
+// Reads the FACEIT match from a link: { line, teams, status, arena } or null.
+async function arenaTicketMatch(link) {
+  const room = parseFaceitMatchRoomLink(link);
+  if (!room) return null;
+  const raw = await faceit.getMatchRaw(room.matchId).catch(() => null);
+  if (!raw) return { line: `${link} (couldn't read it on FACEIT)`, teams: [], status: null, arena: false };
+  const arena = !config.arenaHubId || raw.competition_id === config.arenaHubId;
+  const url = String(raw.faceit_url || link).replace('{lang}', 'en');
+  return {
+    line: `[${raw.competition_name || 'FACEIT match'}](${url}) · FACEIT: ${String(raw.status || 'unknown').toLowerCase()}${arena ? '' : ' · ⚠️ not an Arena Queue game'}`,
+    teams: arenaTeams(raw),
+    status: raw.status || null,
+    arena
+  };
+}
+
+async function openArenaTicket(interaction, kind, text, picked) {
+  const links = await listArenaLinks().catch(() => ({}));
+  const linkOf = (discordId) => Object.values(links).find((link) => link.discordId === discordId) || null;
+  const mine = linkOf(interaction.user.id);
+  const myLinkLine = mine ? `**${mine.nickname}** on FACEIT` : 'Not linked yet';
+  let answers;
+  let priority;
+  if (kind === 'report' || kind === 'live') {
+    const match = text('match') ? await arenaTicketMatch(text('match')) : null;
+    const reported = kind === 'report' ? splitNames(text('who')) : [];
+    const inMatch = new Set((match?.teams || []).flatMap((team) => team.players.map((player) => player.nickname.toLowerCase())));
+    const notFound = match?.teams?.length ? reported.filter((name) => !inMatch.has(name.toLowerCase())) : [];
+    priority = arenaTicketPriority({ kind, reason: picked('reason'), faceitStatus: match?.status || null });
+    answers = kind === 'report'
+      ? [
+          { label: 'Reporting', value: reported.join(', ') + (notFound.length ? `\n⚠️ Not in that match: ${notFound.join(', ')}` : '') },
+          { label: 'Reason', value: picked('reason') },
+          { label: 'Match', value: match?.line || text('match') },
+          { label: 'Players in that match', value: match?.teams?.length ? arenaMatchPlayersText(match.teams, links, reported) : '' },
+          { label: 'What happened', value: text('what') },
+          { label: 'Clips / demo', value: text('evidence') },
+          { label: "Reporter's FACEIT", value: myLinkLine }
+        ]
+      : [
+          { label: "What's wrong", value: picked('problem') },
+          { label: 'Match', value: match?.line || text('match') || 'No link given' },
+          { label: 'Players in that match', value: match?.teams?.length ? arenaMatchPlayersText(match.teams, links) : '' },
+          { label: 'Details', value: text('details') },
+          { label: "Opener's FACEIT", value: myLinkLine }
+        ];
+  } else if (kind === 'appeal') {
+    priority = arenaTicketPriority({ kind });
+    answers = [
+      { label: 'Appealing', value: picked('type') },
+      { label: 'FACEIT name', value: text('faceit') + (mine && mine.nickname.toLowerCase() !== text('faceit').replace(/^@/, '').toLowerCase() ? `\n⚠️ Their Discord is linked to **${mine.nickname}**` : '') },
+      { label: 'When / which match', value: text('when') },
+      { label: 'Why it should be lifted', value: text('why') }
+    ];
+  } else {
+    priority = arenaTicketPriority({ kind });
+    const typed = String(text('faceit') || '').trim();
+    const nickname = (typed.match(/players\/([^/?#\s]+)/i)?.[1] || typed).replace(/^@/, '');
+    const holder = Object.values(links).find((link) => link.nickname.toLowerCase() === nickname.toLowerCase());
+    answers = [
+      { label: 'Problem', value: picked('issue') },
+      { label: 'FACEIT name they gave', value: typed },
+      { label: 'Linked to them now', value: myLinkLine },
+      { label: `Who has ${nickname || 'that FACEIT'} linked`, value: holder ? `<@${holder.discordId}> (${holder.source})` : 'Nobody' },
+      { label: 'Details', value: text('details') },
+      { label: 'Staff fix', value: '`/arena link faceit:<name> user:@them` moves a link; `/arena unlink` removes one.' }
+    ];
+  }
+  const note = priority.priority === 'urgent' ? '🔴 **Live game:** Arena staff have been alerted and will jump in as soon as possible.' : null;
+  return openTicket({
+    guild: interaction.guild,
+    parentId: interaction.channel?.parentId || null,
+    opener: interaction.user,
+    topic: 'arena',
+    answers,
+    priority,
+    extra: { arenaKind: kind },
+    note
+  });
+}
+
+async function handleTicketForm(interaction) {
+  const topic = interaction.customId.slice('ticket_form:'.length);
+  await interaction.deferReply({ ephemeral: true });
+  const text = (id) => {
+    try {
+      return interaction.fields.getTextInputValue(id)?.trim() || '';
+    } catch {
+      return '';
+    }
+  };
+  const picked = (id) => {
+    try {
+      return [...(interaction.fields.getStringSelectValues(id) || [])][0] || '';
+    } catch {
+      return '';
+    }
+  };
+  if (topic.startsWith('arena:')) {
+    const result = await openArenaTicket(interaction, topic.slice('arena:'.length), text, picked);
+    await interaction.editReply(result.error || `Your ticket is open: <#${result.channel.id}>`);
+    return;
+  }
+  if (topic === 'roster') {
+    const lookup = await scheduleSheet.readRosterTeam({ spreadsheetId: config.rosterSpreadsheetId, sheetName: config.rosterSheetName, teamName: text('team') });
+    if (!lookup.ok) {
+      await interaction.editReply(`Couldn't read the roster sheet: ${lookup.error}`);
+      return;
+    }
+    if (!lookup.team) {
+      await interaction.editReply(`No team called **${text('team')}** on the ${config.rosterSheetName} tab.`);
+      return;
+    }
+    const result = await openRosterTicket(interaction, lookup.team);
+    await interaction.editReply(result.error || `Roster change ticket opened: <#${result.channel.id}>`);
+    return;
+  }
+  let answers;
+  let priority = { priority: 'normal', reason: null };
+  let adminPings = false;
+  if (topic === 'support') {
+    answers = [
+      { label: 'What they need help with', value: text('help') },
+      { label: 'Team', value: text('team') },
+      { label: 'Screenshot or link', value: text('link') }
+    ];
+  } else if (topic === 'match') {
+    const state = picked('state');
+    const link = text('match');
+    const room = parseFaceitMatchRoomLink(link);
+    const match = room ? await faceit.getMatch(room.matchId).catch(() => null) : null;
+    const result = matchIssuePriority({ state, faceitStatus: match?.status || null });
+    priority = { priority: result.priority, reason: result.reason };
+    adminPings = result.pingAdmins;
+    answers = [
+      { label: 'Team', value: text('team') },
+      { label: 'Match', value: match ? `[${match.teamA} vs ${match.teamB}](${match.faceitUrl || link}) · FACEIT: ${String(match.status).toLowerCase()}` : link },
+      { label: "What's happening", value: text('what') },
+      { label: 'Match state', value: MATCH_STATES.find((entry) => entry.value === state)?.label || state }
+    ];
+  } else {
+    answers = [
+      { label: 'Applying for', value: picked('role') },
+      { label: 'Discord', value: `<@${interaction.user.id}> (${interaction.user.username})` },
+      { label: 'Experience', value: text('experience') },
+      { label: 'Links', value: text('links') }
+    ];
+  }
+  const result = await openTicket({
+    guild: interaction.guild,
+    parentId: interaction.channel?.parentId || null,
+    opener: interaction.user,
+    topic,
+    answers,
+    priority,
+    adminPings
+  });
+  await interaction.editReply(result.error || `Your ticket is open: <#${result.channel.id}>`);
+}
+
+// --- Roster changes inside Roster Change tickets -------------------------------------------------
+// The ticket shows the team, group and roster from the Roster Tracking tab. The captain (or staff)
+// picks a player to remove, move to sub or promote, adds a new player as a starter, sub or coach, or
+// changes the captain; the
+// details form checks the fields; Confirm writes the sheet through the Apps Script, posts the change
+// in the ticket and in Roster Change Requests (with "Done on FACEIT"). Wizard steps are ephemeral and
+// live in memory for 30 minutes.
+
+const ROSTER_WIZARD_MS = 30 * 60 * 1000;
+const rosterWizards = new Map();
+
+function isTeamCaptainMember(member) {
+  if (!member?.roles?.cache) return false;
+  if (config.teamCaptainRoleId && member.roles.cache.has(config.teamCaptainRoleId)) return true;
+  const name = String(config.teamCaptainRoleName || '').toLowerCase();
+  return Boolean(name) && member.roles.cache.some((role) => role.name.toLowerCase() === name);
+}
+
+async function captainMappingFor(userId) {
+  return (await listTeamMappings(teamMappingScope())).find((mapping) => (mapping.captainDiscordIds || []).includes(userId)) || null;
+}
+
+// A captain's team on the Roster Tracking tab: from the team sync, or the team's Captain cell.
+async function resolveCaptainTeam(user, member) {
+  const mapping = await captainMappingFor(user.id);
+  const lookup = await scheduleSheet.readRosterTeam({
+    spreadsheetId: config.rosterSpreadsheetId,
+    sheetName: config.rosterSheetName,
+    faceitTeamId: mapping?.faceitTeamId || null,
+    teamName: mapping?.teamName || null,
+    captainDiscord: user.username
+  });
+  if (!lookup.ok) return { error: `Couldn't read the roster sheet: ${lookup.error}. Try again in a minute.` };
+  if (!lookup.team) {
+    return { error: mapping || isTeamCaptainMember(member)
+      ? "Your team wasn't found on the roster sheet. Open a General Support ticket so an admin can check it."
+      : 'Only team captains can request roster changes. If you are your team\'s captain, open a General Support ticket so an admin can fix the roster sheet.' };
+  }
+  if (!mapping && !lookup.team.isCaptain) {
+    return { error: 'Only team captains can request roster changes, and you are not listed as the captain of a team on the roster sheet.' };
+  }
+  // The team sync may still list an old captain: once the sheet's Captain cell names another player
+  // on the roster (after a captain change), only that player counts.
+  if (mapping && !lookup.team.isCaptain) {
+    const sheetCaptain = rosterCaptainSlot(lookup.team);
+    if (sheetCaptain) {
+      return { error: `The roster sheet lists **${sheetCaptain.alias}** as the captain of ${lookup.team.teamName}, so only they can request roster changes. If that's wrong, open a General Support ticket.` };
+    }
+  }
+  return { team: lookup.team };
+}
+
+// The roster player the Captain cell names (by Discord or IGN), or null.
+function rosterCaptainSlot(team) {
+  const key = (value) => String(value || '').replace(/^@/, '').trim().toLowerCase();
+  const captain = key(team?.captain);
+  if (!captain) return null;
+  return rosterSlots(team).find((slot) => slotTaken(slot) && [slot.discord, slot.alias].map(key).includes(captain)) || null;
+}
+
+// The server member for a roster slot's Discord cell (or a captain cell value), or null.
+async function rosterMemberFor(guild, discordText) {
+  const who = String(discordText || '').replace(/^@/, '').trim();
+  if (!guild || !who) return null;
+  const id = parseDiscordId(who) || await findMemberIdByName(guild, who).catch(() => null);
+  return id ? guild.members.fetch(id).catch(() => null) : null;
+}
+
+// After a captain change: the Team Captain role moves from the old captain to the new one.
+async function applyCaptainRoles({ guild, plan, record = null }) {
+  if (!guild || !plan.captain) return [];
+  await guild.roles.fetch().catch(() => null);
+  const roleName = String(config.teamCaptainRoleName || '').toLowerCase();
+  const role = (config.teamCaptainRoleId && guild.roles.cache.get(config.teamCaptainRoleId))
+    || guild.roles.cache.find((entry) => roleName && entry.name.toLowerCase() === roleName) || null;
+  if (!role) return ['⚠️ No Team Captain role was found, so captain roles weren\'t changed.'];
+  const lines = [];
+  const next = await rosterMemberFor(guild, plan.captain.slot.discord);
+  if (!next) {
+    lines.push(`⚠️ Couldn't find ${plan.captain.slot.alias} in this server from the sheet's Discord cell, so give them **${role.name}** by hand.`);
+  } else if (!next.roles.cache.has(role.id)) {
+    const ok = await next.roles.add(role, 'Roster change: made team captain').then(() => true).catch(() => false);
+    if (ok) record?.push({ userId: next.id, roleIds: [role.id], action: 'add' });
+    lines.push(ok ? `🎭 Gave <@${next.id}> **${role.name}**.` : `⚠️ Couldn't give <@${next.id}> **${role.name}** (the bot's role must be above it).`);
+  }
+  const oldText = plan.captain.oldSlot?.discord || plan.captain.oldValue;
+  const old = oldText ? await rosterMemberFor(guild, oldText) : null;
+  if (old && old.id !== next?.id && old.roles.cache.has(role.id)) {
+    const ok = await old.roles.remove(role, 'Roster change: no longer team captain').then(() => true).catch(() => false);
+    if (ok) record?.push({ userId: old.id, roleIds: [role.id], action: 'remove' });
+    lines.push(ok ? `🎭 Removed **${role.name}** from <@${old.id}>.` : `⚠️ Couldn't remove **${role.name}** from <@${old.id}> (the bot's role must be above it).`);
+  } else if (oldText && !old) {
+    lines.push(`⚠️ Couldn't find the old captain (${plan.captain.oldSlot?.alias || oldText}) in this server, so remove their **${role.name}** role by hand if they have it.`);
+  }
+  return lines;
+}
+
+// After a confirmed roster change: the new player gets the team role and Season Participant role;
+// a removed player loses the team role, and Season Participant too unless they're on another team.
+// Returns lines for the captain and the admin post.
+async function applyRosterRoles({ guild, team, player, removedSlot, record = null }) {
+  if (!guild) return [];
+  await guild.roles.fetch().catch(() => null);
+  const mappings = await listTeamMappings(teamMappingScope());
+  const teamId = faceitTeamIdFromUrl(team.faceitUrl);
+  const key = normalizeTeamKey(team.teamName);
+  const mapping = mappings.find((entry) => (teamId && entry.faceitTeamId === teamId))
+    || mappings.find((entry) => [entry.teamName, ...(entry.aliases || [])].some((name) => normalizeTeamKey(name) === key));
+  const teamRoleId = mapping?.discordRoleId || config.teamRoleIds?.get?.(key) || null;
+  const teamRole = teamRoleId ? guild.roles.cache.get(teamRoleId) : null;
+  const participantName = String(config.seasonParticipantRoleName || '').toLowerCase();
+  const participantRole = (config.seasonParticipantRoleId && guild.roles.cache.get(config.seasonParticipantRoleId))
+    || guild.roles.cache.find((role) => participantName && role.name.toLowerCase() === participantName) || null;
+  const lines = [];
+  if (!teamRole) lines.push(`⚠️ No Discord role is linked to ${team.teamName}, so the team role wasn't changed (run \`/cf sync target:teams\`).`);
+
+  if (player?.discordId) {
+    const member = await guild.members.fetch(player.discordId).catch(() => null);
+    if (!member) {
+      lines.push(`⚠️ ${player.alias} isn't in this server, so they didn't get their roles. They'll need them when they join.`);
+    } else {
+      const add = [teamRole, participantRole].filter((role) => role && !member.roles.cache.has(role.id));
+      if (add.length) {
+        const ok = await member.roles.add(add, `Roster change: added to ${team.teamName}`).then(() => true).catch(() => false);
+        if (ok) record?.push({ userId: member.id, roleIds: add.map((role) => role.id), action: 'add' });
+        lines.push(ok ? `🎭 Gave <@${member.id}> ${add.map((role) => `**${role.name}**`).join(' and ')}.` : `⚠️ Couldn't give <@${member.id}> their roles (the bot's role must be above them).`);
+      }
+    }
+  }
+
+  if (removedSlot && teamRole) {
+    const who = String(removedSlot.discord || '').replace(/^@/, '').trim();
+    const removedId = parseDiscordId(who) || (who ? await findMemberIdByName(guild, who).catch(() => null) : null);
+    const member = removedId ? await guild.members.fetch(removedId).catch(() => null) : null;
+    if (!member) {
+      lines.push(`⚠️ Couldn't find ${removedSlot.alias || 'the removed player'} in this server from the sheet's Discord cell, so remove their **${teamRole.name}** role by hand.`);
+    } else if (!player?.discordId || member.id !== player.discordId) {
+      const otherTeamRoleIds = new Set(mappings.map((entry) => entry.discordRoleId).filter((roleId) => roleId && roleId !== teamRole.id));
+      const onOtherTeam = member.roles.cache.some((role) => otherTeamRoleIds.has(role.id));
+      const remove = [teamRole, onOtherTeam ? null : participantRole].filter((role) => role && member.roles.cache.has(role.id));
+      if (remove.length) {
+        const ok = await member.roles.remove(remove, `Roster change: removed from ${team.teamName}`).then(() => true).catch(() => false);
+        if (ok) record?.push({ userId: member.id, roleIds: remove.map((role) => role.id), action: 'remove' });
+        lines.push(ok ? `🎭 Removed ${remove.map((role) => `**${role.name}**`).join(' and ')} from <@${member.id}>.` : `⚠️ Couldn't remove <@${member.id}>'s roles (the bot's role must be above them).`);
+      }
+    }
+  }
+  return lines;
+}
+
+// The team's group, from FACEIT's season matches (Group C), or null.
+async function rosterTeamGroup(team) {
+  const id = faceitTeamIdFromUrl(team.faceitUrl);
+  const key = normalizeTeamKey(team.teamName);
+  const matches = await loadSeasonMatches().catch(() => []);
+  const hit = matches.find((match) => match.group && [match.raw?.teams?.faction1, match.raw?.teams?.faction2]
+    .some((faction) => (id && faction?.faction_id === id) || (faction?.name && normalizeTeamKey(faction.name) === key)));
+  return hit?.group || null;
+}
+
+function rosterListText(team) {
+  return rosterSlots(team).map((slot) => slotText(slot)).join('\n') || 'No players on the sheet yet.';
+}
+
+async function openRosterTicket(interaction, team) {
+  const next = await nextTeamMatch(team);
+  const priority = rosterPriority(next);
+  const group = await rosterTeamGroup(team);
+  const nextText = !next.ok ? 'Unknown (could not read the schedule)' : next.startMs ? `<t:${Math.floor(next.startMs / 1000)}:F> (<t:${Math.floor(next.startMs / 1000)}:R>)` : 'None scheduled';
+  const result = await openTicket({
+    guild: interaction.guild,
+    parentId: interaction.channel?.parentId || null,
+    opener: interaction.user,
+    topic: 'roster',
+    answers: [
+      { label: 'Team', value: team.teamName },
+      { label: 'Group', value: group || 'Unknown' },
+      { label: 'Next match', value: nextText }
+    ],
+    priority,
+    extra: {
+      teamName: team.teamName,
+      teamFaceitUrl: team.faceitUrl || null,
+      group,
+      nextMatchIso: next.startMs ? new Date(next.startMs).toISOString() : null,
+      nextMatchCheckedAt: new Date().toISOString()
+    }
+  });
+  if (result.error) return result;
+  await result.channel.send(rosterPanelPayload(result.ticket, team)).catch(() => null);
+  if (priority.needsVerify) {
+    await result.channel.send({ content: `<@${interaction.user.id}> I couldn't read your team's schedule. Please reply here with your **next match link** and **start time** so staff can check whether this needs to be done first.`, allowedMentions: { users: [interaction.user.id] } }).catch(() => null);
+  }
+  return result;
+}
+
+function rosterPanelPayload(ticket, team) {
+  const slots = rosterSlots(team).filter(slotTaken);
+  const embed = new EmbedBuilder()
+    .setTitle(`🔁 ${team.teamName} roster`)
+    .setDescription([
+      '**Current roster** (from the Roster Tracking tab)',
+      rosterListText(team),
+      '',
+      `**Captain:** ${rosterCaptainSlot(team)?.alias || team.captain || 'not set'}`,
+      '',
+      'Pick a player to remove, move to sub or promote, add a new player or coach, or change the captain.'
+    ].join('\n').slice(0, 4000))
+    .setColor(0x5865f2);
+  const rows = [];
+  if (slots.length) {
+    rows.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+      .setCustomId(`troster_pick:${ticket.id}`)
+      .setPlaceholder('Pick a player to change…')
+      .addOptions(slots.map((slot) => ({ label: slotText(slot).slice(0, 100), value: slot.label })))));
+  }
+  rows.push(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`troster_add:${ticket.id}`).setLabel('Add a new player').setStyle(ButtonStyle.Success),
+    ...(slots.length ? [new ButtonBuilder().setCustomId(`troster_captain:${ticket.id}`).setLabel('Change captain').setStyle(ButtonStyle.Primary)] : []),
+    new ButtonBuilder().setCustomId(`troster_reload:${ticket.id}`).setLabel('Reload roster').setStyle(ButtonStyle.Secondary)
+  ));
+  return { embeds: [embed], components: rows };
+}
+
+async function freshRosterTeam(ticket) {
+  const lookup = await scheduleSheet.readRosterTeam({
+    spreadsheetId: config.rosterSpreadsheetId,
+    sheetName: config.rosterSheetName,
+    faceitTeamId: faceitTeamIdFromUrl(ticket.teamFaceitUrl),
+    teamName: ticket.teamName
+  });
+  if (!lookup.ok) return { error: `Couldn't read the roster sheet: ${lookup.error}` };
+  if (!lookup.team) return { error: `${ticket.teamName} isn't on the ${config.rosterSheetName} tab any more.` };
+  return { team: lookup.team };
+}
+
+// Whether the person being added is the coach (HLTV is optional for coaches).
+function rosterAddingCoach(wizard) {
+  const change = wizard?.change || {};
+  return change.kind === 'add' ? change.joinAs === 'coach' : change.kind === 'remove' && isCoachSlot(change.slotLabel);
+}
+
+// Page 1: the FACEIT link (IGN, SteamID64 and country come from FACEIT), Discord user, full name,
+// HLTV and Twitter.
+function rosterPlayerModalA(wizard) {
+  const values = wizard.draft || {};
+  const coach = rosterAddingCoach(wizard);
+  const text = (id, label, value, placeholder, { required = true, max = 200, description = null } = {}) => {
+    const input = new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setRequired(required).setMaxLength(max).setPlaceholder(placeholder);
+    if (value) input.setValue(String(value).slice(0, max));
+    const labelled = new LabelBuilder().setLabel(label).setTextInputComponent(input);
+    if (description) labelled.setDescription(description);
+    return labelled;
+  };
+  const picker = new UserSelectMenuBuilder().setCustomId('discordUser').setRequired(false).setMinValues(0).setMaxValues(1);
+  if (values.pickedId) picker.setDefaultUsers(values.pickedId);
+  return new ModalBuilder()
+    .setCustomId(`troster_formA:${wizard.ticketId}`)
+    .setTitle(coach ? 'New coach' : 'New player')
+    .addLabelComponents(
+      text('faceit', 'FACEIT profile link', values.faceitInput, 'https://www.faceit.com/en/players/...', { description: 'Their IGN, SteamID64 and country are filled in from FACEIT.' }),
+      new LabelBuilder().setLabel('Discord user').setDescription("Not in this server? Leave empty; you'll be asked for their ID.").setUserSelectMenuComponent(picker),
+      text('fullName', 'Full name', values.fullName, 'First and last name', { max: 100 }),
+      coach
+        ? text('hltv', 'HLTV profile link (optional for coaches)', values.hltv, 'https://www.hltv.org/coach/...', { required: false })
+        : text('hltv', 'HLTV profile link', values.hltv, 'https://www.hltv.org/player/...'),
+      text('twitter', 'Twitter / X (optional)', values.twitterInput, '@handle or link', { required: false, max: 100 })
+    );
+}
+
+// Page 2, only when needed: their Discord ID (not in the server), and IGN / SteamID64 / nationality
+// typed by hand when FACEIT couldn't be reached or has no Steam account linked.
+function rosterPlayerModalB(wizard) {
+  const values = wizard.draft || {};
+  const need = wizard.pageTwo || {};
+  const text = (id, label, value, placeholder, max = 100) => {
+    const input = new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(max).setPlaceholder(placeholder);
+    if (value) input.setValue(String(value).slice(0, max));
+    return new LabelBuilder().setLabel(label).setTextInputComponent(input);
+  };
+  const fields = [];
+  if (need.discordId) fields.push(text('discordIdTyped', 'Their Discord ID (17-20 digits)', values.typedDiscordId, 'Developer Mode → right-click → Copy User ID', 25));
+  if (need.manual) {
+    fields.push(text('alias', 'In-game name (IGN)', values.alias, 'In-game name', 64));
+    fields.push(text('nationality', 'Nationality', values.nationality, 'e.g. United States', 60));
+  }
+  if (need.manual || need.steamId) fields.push(text('steamId', 'SteamID64', values.steamId, '7656119xxxxxxxxxx', 25));
+  return new ModalBuilder().setCustomId(`troster_formB:${wizard.ticketId}`).setTitle('New player: a few more details').addLabelComponents(...fields);
+}
+
+// Checks the draft once every page is in. Shows errors with fix buttons, or moves on to confirm.
+async function finishRosterPlayer(interaction, wizard, ticket) {
+  const draft = wizard.draft || {};
+  const typed = draft.typedDiscordId ? parseDiscordId(draft.typedDiscordId) : null;
+  const checked = validateNewPlayer({
+    alias: draft.alias, fullName: draft.fullName, faceit: draft.faceit || draft.faceitInput, hltv: draft.hltv, steamId: draft.steamId,
+    nationality: draft.nationality, twitter: draft.twitterInput,
+    discordId: draft.pickedId || typed, discord: draft.pickedName || typed || ''
+  }, { hltvOptional: rosterAddingCoach(wizard) });
+  if (draft.typedDiscordId && !typed && !draft.pickedId) checked.errors.push('Discord ID must be 17–20 digits (Developer Mode → right-click them → Copy User ID).');
+  if (checked.errors.length) {
+    wizard.player = null;
+    const buttons = [new ButtonBuilder().setCustomId(`troster_formA_open:${wizard.ticketId}`).setLabel('Fix the details').setStyle(ButtonStyle.Primary)];
+    if (Object.values(wizard.pageTwo || {}).some(Boolean)) buttons.push(new ButtonBuilder().setCustomId(`troster_formB_open:${wizard.ticketId}`).setLabel('Fix page 2').setStyle(ButtonStyle.Primary));
+    buttons.push(new ButtonBuilder().setCustomId(`troster_cancel:${wizard.ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary));
+    await interaction.editReply({ content: ['Some details need fixing:', ...checked.errors.map((error) => `• ${error}`), '', 'Your answers are kept.'].join('\n'), embeds: [], components: [new ActionRowBuilder().addComponents(buttons)] });
+    return;
+  }
+  // The same player on another team (or already on this one): captains are stopped, staff are warned.
+  const found = await scheduleSheet.findRosterPlayer({
+    spreadsheetId: config.rosterSpreadsheetId,
+    sheetName: config.rosterSheetName,
+    steamId: checked.player.steamId,
+    faceit: checked.player.faceit,
+    discord: checked.player.discord
+  }).catch((error) => ({ ok: false, error: error.message || String(error), matches: [] }));
+  const replacing = wizard.change.kind === 'remove' ? wizard.change.slotLabel : null;
+  const duplicates = (found.matches || []).filter((match) => !(replacing && match.label === replacing && normalizeTeamKey(match.teamName) === normalizeTeamKey(ticket.teamName)));
+  wizard.duplicates = duplicates;
+  wizard.duplicateCheckFailed = !found.ok;
+  if (duplicates.length && !isTicketStaff(interaction.member)) {
+    wizard.player = null;
+    await interaction.editReply({
+      content: [
+        `**${checked.player.alias}** is already on the roster sheet:`,
+        ...duplicatePlayerLines(duplicates),
+        '',
+        'A player can only be on one team. If they are leaving that team, its captain has to remove them first (or ask the staff in this ticket). Wrong player? Fix the details.'
+      ].join('\n'),
+      embeds: [],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`troster_formA_open:${wizard.ticketId}`).setLabel('Fix the details').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`troster_cancel:${wizard.ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+      )]
+    });
+    return;
+  }
+  wizard.player = { ...checked.player, fromFaceit: Boolean(draft.fromFaceit) };
+  await rosterWizardNext(interaction, wizard, ticket, { update: false });
+}
+
+function wizardKey(ticketId, userId) {
+  return `${ticketId}:${userId}`;
+}
+
+function rosterWizardFor(ticketId, userId, { create = false } = {}) {
+  const key = wizardKey(ticketId, userId);
+  const now = Date.now();
+  for (const [entryKey, entry] of rosterWizards) if (now - entry.startedAt > ROSTER_WIZARD_MS) rosterWizards.delete(entryKey);
+  if (!rosterWizards.has(key) && create) rosterWizards.set(key, { ticketId, userId, startedAt: now, change: {}, player: null });
+  return rosterWizards.get(key) || null;
+}
+
+function rosterConfirmView(wizard, plan) {
+  const lines = [plan.summary, plan.warning ? `\n⚠️ ${plan.warning}` : null];
+  const adding = wizard.player && !['promote', 'captain'].includes(wizard.change.kind);
+  if (adding) {
+    lines.push('', '**New player**', ...playerLines(wizard.player));
+    if (wizard.player.fromFaceit) lines.push('*IGN, SteamID64 and nationality are from their FACEIT profile.*');
+    if (wizard.duplicates?.length) lines.push('', '⚠️ **Already on the roster sheet** (staff can still confirm):', ...duplicatePlayerLines(wizard.duplicates));
+    else if (wizard.duplicateCheckFailed) lines.push('', "⚠️ Couldn't check whether this player is on another team.");
+  }
+  return {
+    content: '',
+    embeds: [new EmbedBuilder().setTitle('Confirm roster change').setDescription(lines.filter((line) => line !== null).join('\n').slice(0, 4000)).setColor(plan.warning ? 0xf1c40f : 0x5865f2)],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`troster_confirm:${wizard.ticketId}`).setLabel('Confirm').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`troster_cancel:${wizard.ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+    )]
+  };
+}
+
+// Shows the next step of the wizard: the player form, a swap pick, or the confirm view.
+async function rosterWizardNext(interaction, wizard, ticket, { update = true } = {}) {
+  // Reading the sheet can take longer than Discord's 3 seconds, so acknowledge the click first.
+  if (update && interaction.isMessageComponent?.() && !interaction.deferred && !interaction.replied) await interaction.deferUpdate();
+  const respond = (payload) => interaction.editReply(payload);
+  const fresh = await freshRosterTeam(ticket);
+  if (fresh.error) return respond({ content: fresh.error, embeds: [], components: [] });
+  if (wizard.needsPlayer && !wizard.player) {
+    return respond({
+      content: 'Fill in the new player. Paste their FACEIT link and the bot fills in their IGN, SteamID64 and nationality.',
+      embeds: [],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`troster_formA_open:${wizard.ticketId}`).setLabel('Fill in the new player').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`troster_cancel:${wizard.ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+      )]
+    });
+  }
+  const plan = planRosterOps(fresh.team, { ...wizard.change, player: ['promote', 'captain'].includes(wizard.change.kind) ? null : wizard.player });
+  if (!plan.ok && plan.needsSwap) {
+    const starters = rosterSlots(fresh.team).filter((slot) => isStarterSlot(slot.label) && slotTaken(slot));
+    return respond({
+      content: plan.error,
+      embeds: [],
+      components: [
+        new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`troster_swap:${wizard.ticketId}`).setPlaceholder('Starter who moves to sub…')
+          .addOptions(starters.map((slot) => ({ label: slotText(slot).slice(0, 100), value: slot.label })))),
+        new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`troster_cancel:${wizard.ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary))
+      ]
+    });
+  }
+  if (!plan.ok) return respond({ content: `⚠️ ${plan.error}`, embeds: [], components: [] });
+  wizard.team = fresh.team;
+  return respond(rosterConfirmView(wizard, plan));
+}
+
+async function handleTicketRoster(interaction) {
+  const [kind, ticketId, extra] = interaction.customId.split(':');
+  const ticket = await getTicket(ticketId);
+  if (!ticket || ticket.status !== 'open' || ticket.topic !== 'roster') {
+    await interaction.reply({ content: 'This ticket is closed.', ephemeral: true });
+    return;
+  }
+  if (interaction.user.id !== ticket.openerId && !isTicketStaff(interaction.member)) {
+    await interaction.reply({ content: 'Only the captain who opened this ticket (or staff) can change the roster here.', ephemeral: true });
+    return;
+  }
+
+  if (kind === 'troster_reload') {
+    await interaction.deferUpdate();
+    const fresh = await freshRosterTeam(ticket);
+    if (!fresh.error) await interaction.message.edit(rosterPanelPayload(ticket, fresh.team)).catch(() => null);
+    else await interaction.followUp({ content: fresh.error, ephemeral: true });
+    return;
+  }
+  if (kind === 'troster_pick') {
+    const wizard = rosterWizardFor(ticketId, interaction.user.id, { create: true });
+    wizard.change = { slotLabel: interaction.values?.[0] };
+    wizard.player = null;
+    await interaction.deferReply({ ephemeral: true });
+    const fresh = await freshRosterTeam(ticket);
+    const slot = fresh.team ? rosterSlots(fresh.team).find((entry) => entry.label === wizard.change.slotLabel) : null;
+    if (!slot || !slotTaken(slot)) {
+      await interaction.editReply({ content: fresh.error || 'That player is not on the sheet any more. Press Reload roster.' });
+      return;
+    }
+    const buttons = [new ButtonBuilder().setCustomId(`troster_kind:${ticketId}:remove`).setLabel(isCoachSlot(slot.label) ? 'Remove as coach' : 'Remove from team').setStyle(ButtonStyle.Danger)];
+    // The coach can only be removed (or replaced).
+    if (isStarterSlot(slot.label)) buttons.push(new ButtonBuilder().setCustomId(`troster_kind:${ticketId}:sub`).setLabel('Move to sub').setStyle(ButtonStyle.Primary));
+    else if (!isCoachSlot(slot.label)) buttons.push(new ButtonBuilder().setCustomId(`troster_kind:${ticketId}:promote`).setLabel('Promote to starter').setStyle(ButtonStyle.Primary));
+    buttons.push(new ButtonBuilder().setCustomId(`troster_cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary));
+    await interaction.editReply({ content: `**${slotText(slot)}**: what happens to them?`, components: [new ActionRowBuilder().addComponents(buttons)] });
+    return;
+  }
+  if (kind === 'troster_add') {
+    const wizard = rosterWizardFor(ticketId, interaction.user.id, { create: true });
+    wizard.change = { kind: 'add' };
+    wizard.player = null;
+    await interaction.reply({
+      content: 'Is the new player joining as a starter, a sub or the coach?',
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`troster_join:${ticketId}:starter`).setLabel('Starter').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`troster_join:${ticketId}:sub`).setLabel('Sub').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`troster_join:${ticketId}:coach`).setLabel('Coach').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`troster_cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+      )],
+      ephemeral: true
+    });
+    return;
+  }
+  if (kind === 'troster_captain') {
+    await interaction.deferReply({ ephemeral: true });
+    const fresh = await freshRosterTeam(ticket);
+    if (fresh.error) {
+      await interaction.editReply({ content: fresh.error });
+      return;
+    }
+    const current = rosterCaptainSlot(fresh.team);
+    const choices = rosterSlots(fresh.team).filter((slot) => slotTaken(slot) && slot.label !== current?.label);
+    if (!choices.length) {
+      await interaction.editReply({ content: 'There is no one else on the roster to make captain.' });
+      return;
+    }
+    const wizard = rosterWizardFor(ticketId, interaction.user.id, { create: true });
+    wizard.change = { kind: 'captain' };
+    wizard.player = null;
+    wizard.needsPlayer = false;
+    await interaction.editReply({
+      content: `Who is the new captain? (now: **${current?.alias || fresh.team.captain || 'not set'}**)`,
+      components: [
+        new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`troster_captainpick:${ticketId}`).setPlaceholder('New captain…')
+          .addOptions(choices.map((slot) => ({ label: slotText(slot).slice(0, 100), value: slot.label })))),
+        new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`troster_cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary))
+      ]
+    });
+    return;
+  }
+
+  const wizard = rosterWizardFor(ticketId, interaction.user.id);
+  if (!wizard) {
+    const content = 'This step timed out. Start again from the roster in this ticket.';
+    if (interaction.isMessageComponent()) await interaction.update({ content, embeds: [], components: [] });
+    else await interaction.reply({ content, ephemeral: true });
+    return;
+  }
+
+  if (kind === 'troster_cancel') {
+    rosterWizards.delete(wizardKey(ticketId, interaction.user.id));
+    await interaction.update({ content: 'Cancelled. Nothing was changed.', embeds: [], components: [] });
+    return;
+  }
+  if (kind === 'troster_captainpick') {
+    wizard.change = { kind: 'captain', slotLabel: interaction.values?.[0] };
+    await rosterWizardNext(interaction, wizard, ticket);
+    return;
+  }
+  if (kind === 'troster_join') {
+    wizard.change.joinAs = ['sub', 'coach'].includes(extra) ? extra : 'starter';
+    wizard.needsPlayer = true;
+    await rosterWizardNext(interaction, wizard, ticket);
+    return;
+  }
+  if (kind === 'troster_kind') {
+    wizard.change.kind = extra;
+    if (extra === 'promote') {
+      wizard.needsPlayer = false;
+      await rosterWizardNext(interaction, wizard, ticket);
+      return;
+    }
+    await interaction.update({
+      content: extra === 'remove' ? (isCoachSlot(wizard.change.slotLabel) ? 'Add a new coach in their place?' : 'Add a new player in their slot?') : 'Add a new player in their starter slot?',
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`troster_replace:${ticketId}:yes`).setLabel('Yes, add a player').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`troster_replace:${ticketId}:no`).setLabel('No, just this change').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`troster_cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+      )]
+    });
+    return;
+  }
+  if (kind === 'troster_replace') {
+    wizard.needsPlayer = extra === 'yes';
+    await rosterWizardNext(interaction, wizard, ticket);
+    return;
+  }
+  if (kind === 'troster_swap') {
+    wizard.change.swapLabel = interaction.values?.[0];
+    await rosterWizardNext(interaction, wizard, ticket);
+    return;
+  }
+  if (kind === 'troster_formA_open') {
+    await interaction.showModal(rosterPlayerModalA(wizard));
+    return;
+  }
+  if (kind === 'troster_formB_open') {
+    await interaction.showModal(rosterPlayerModalB(wizard));
+    return;
+  }
+  if (kind === 'troster_formA') {
+    await interaction.deferUpdate();
+    const pickedUser = (() => {
+      try {
+        return interaction.fields.getSelectedUsers('discordUser')?.first() || null;
+      } catch {
+        return null;
+      }
+    })();
+    const faceitInput = interaction.fields.getTextInputValue('faceit').trim();
+    const draft = {
+      ...(wizard.draft || {}),
+      faceitInput,
+      fullName: interaction.fields.getTextInputValue('fullName'),
+      hltv: interaction.fields.getTextInputValue('hltv'),
+      twitterInput: interaction.fields.getTextInputValue('twitter') || '',
+      pickedId: pickedUser?.id || null,
+      pickedName: pickedUser?.username || null
+    };
+    wizard.draft = draft;
+    const fixButtons = () => new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`troster_formA_open:${ticketId}`).setLabel('Fix the details').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`troster_cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+    );
+    const nickname = faceitNicknameFromUrl(faceitInput);
+    if (!nickname) {
+      await interaction.editReply({ content: 'That FACEIT link isn\'t a player profile. It should look like `https://www.faceit.com/en/players/<name>`.', embeds: [], components: [fixButtons()] });
+      return;
+    }
+    let found;
+    let faceitDown = false;
+    try {
+      found = faceit && config.faceitApiKey ? playerFromFaceit(await faceit.getPlayerByNickname(nickname)) : null;
+      if (!faceit || !config.faceitApiKey) faceitDown = true;
+    } catch {
+      faceitDown = true;
+    }
+    if (!found && !faceitDown) {
+      await interaction.editReply({ content: `There's no FACEIT player called **${nickname}**. Check the link (open it in a browser to be sure).`, embeds: [], components: [fixButtons()] });
+      return;
+    }
+    if (found) Object.assign(draft, { alias: found.alias, steamId: found.steamId || draft.steamId || '', nationality: found.nationality || draft.nationality || '', faceit: found.faceit, fromFaceit: true });
+    else Object.assign(draft, { faceit: faceitInput, fromFaceit: false });
+    wizard.pageTwo = { discordId: !draft.pickedId, manual: faceitDown, steamId: Boolean(found) && !found.steamId };
+    if (Object.values(wizard.pageTwo).some(Boolean)) {
+      const why = [
+        found ? `Found **${found.alias}** on FACEIT${found.nationality ? ` (${found.nationality})` : ''}.` : "Couldn't reach FACEIT, so type their IGN, SteamID64 and nationality.",
+        wizard.pageTwo.steamId ? 'Their FACEIT has no Steam account linked, so type their SteamID64.' : null,
+        wizard.pageTwo.discordId ? "They weren't picked from this server, so type their Discord ID." : null
+      ].filter(Boolean).join('\n');
+      await interaction.editReply({
+        content: why,
+        embeds: [],
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`troster_formB_open:${ticketId}`).setLabel('Next').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId(`troster_cancel:${ticketId}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        )]
+      });
+      return;
+    }
+    await finishRosterPlayer(interaction, wizard, ticket);
+    return;
+  }
+  if (kind === 'troster_formB') {
+    await interaction.deferUpdate();
+    const value = (id) => {
+      try {
+        return interaction.fields.getTextInputValue(id) || '';
+      } catch {
+        return null;
+      }
+    };
+    const draft = wizard.draft || {};
+    for (const [field, id] of [['typedDiscordId', 'discordIdTyped'], ['alias', 'alias'], ['nationality', 'nationality'], ['steamId', 'steamId']]) {
+      const typed = value(id);
+      if (typed !== null) draft[field] = typed;
+    }
+    wizard.draft = draft;
+    await finishRosterPlayer(interaction, wizard, ticket);
+    return;
+  }
+  if (kind === 'troster_confirm') {
+    await interaction.update({ content: 'Saving to the roster sheet…', embeds: [], components: [] });
+    const fresh = await freshRosterTeam(ticket);
+    if (fresh.error) {
+      await interaction.editReply({ content: fresh.error });
+      return;
+    }
+    const player = ['promote', 'captain'].includes(wizard.change.kind) ? null : wizard.player;
+    const plan = planRosterOps(fresh.team, { ...wizard.change, player });
+    const removedSlot = wizard.change.kind === 'remove' ? rosterSlots(fresh.team).find((slot) => slot.label === wizard.change.slotLabel) || null : null;
+    if (!plan.ok) {
+      await interaction.editReply({ content: `⚠️ ${plan.error} Start again from the roster.` });
+      return;
+    }
+    // The sheet call also adds the Roster History rows, so a change sent to an admin (subs full,
+    // nothing written to the roster) still goes in the history.
+    let historyWarning = null;
+    let written = null;
+    if (plan.sheetChange || plan.history?.length) {
+      written = await scheduleSheet.applyRosterOps({
+        spreadsheetId: config.rosterSpreadsheetId,
+        sheetName: config.rosterSheetName,
+        teamName: fresh.team.teamName,
+        headerRow: fresh.team.headerRow,
+        expect: plan.sheetChange ? plan.expect : [],
+        expectCaptain: plan.expectCaptain ?? null,
+        ops: plan.sheetChange ? plan.ops : [],
+        linkLabel: config.rosterLinkLabel,
+        logLine: plan.sheetChange ? plan.logLine : null,
+        history: plan.history || [],
+        historySheetName: config.rosterHistorySheetName,
+        requestedBy: interaction.member?.displayName || interaction.user.globalName || interaction.user.username,
+        when: new Date().toISOString(),
+        whenText: historyWhenText(new Date(), config.defaultTimezone)
+      });
+      if (!written.ok && plan.sheetChange) {
+        await appendAuditLog({ type: 'roster_change_failed', ticketId, actorId: interaction.user.id, error: written.error }).catch(() => null);
+        await interaction.editReply({ ...rosterConfirmView(wizard, plan), content: `❌ The roster sheet couldn't be updated: ${written.error}\nNothing was sent to the admins. Press Confirm to try again, or Cancel.` });
+        return;
+      }
+      if (!written.ok) historyWarning = `⚠️ The Roster History tab couldn't be updated: ${written.error}`;
+    }
+    rosterWizards.delete(wizardKey(ticketId, interaction.user.id));
+    // Discord roles only follow a change that was written to the sheet.
+    const roleChanges = [];
+    const roleLines = !plan.sheetChange
+      ? []
+      : plan.captain
+        ? await applyCaptainRoles({ guild: interaction.guild, plan, record: roleChanges }).catch((error) => [`⚠️ Roles not changed: ${error.message || error}`])
+        : await applyRosterRoles({ guild: interaction.guild, team: fresh.team, player, removedSlot, record: roleChanges }).catch((error) => [`⚠️ Roles not changed: ${error.message || error}`]);
+    // Removing the captain leaves the team without one on the sheet.
+    if (removedSlot && rosterCaptainSlot(fresh.team)?.label === removedSlot.label) {
+      roleLines.push(`⚠️ ${removedSlot.alias} was the captain. Use **Change captain** to pick a new one.`);
+    }
+    const teamUrl = faceitTeamPageUrl(fresh.team.faceitUrl || ticket.teamFaceitUrl);
+    const post = buildRosterChangePost({ teamName: fresh.team.teamName, group: ticket.group, requesterId: interaction.user.id, plan, player, ticketChannelId: ticket.channelId, roles: roleLines, teamUrl });
+    const embed = () => new EmbedBuilder().setTitle(post.title).setDescription(post.description).addFields(post.fields).setColor(plan.sheetChange ? 0x5865f2 : 0xf1c40f);
+    const ticketChannel = await client.channels.fetch(ticket.channelId).catch(() => null);
+    await ticketChannel?.send?.({ embeds: [embed()] }).catch(() => null);
+    const adminChannel = config.rosterChangeChannelId ? await client.channels.fetch(config.rosterChangeChannelId).catch(() => null) : null;
+    // A claimed ticket pings only the admin handling it; otherwise the roster change roles.
+    const handler = (await getTicket(ticketId).catch(() => null))?.claimedBy || ticket.claimedBy || null;
+    const pings = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
+    const snapshot = plan.sheetChange ? written?.snapshot || null : null;
+    const record = await createRosterChange({
+      ticketId,
+      ticketChannelId: ticket.channelId,
+      requesterId: interaction.user.id,
+      teamName: fresh.team.teamName,
+      headerRow: fresh.team.headerRow,
+      teamFaceitUrl: fresh.team.faceitUrl || ticket.teamFaceitUrl || null,
+      teamUrl,
+      kind: wizard.change.kind,
+      summary: plan.summary,
+      history: plan.history || [],
+      sheetChange: plan.sheetChange,
+      snapshot,
+      roleChanges,
+      faceit: rosterFaceitExpectations({ kind: wizard.change.kind, player, removedSlot, captainSlot: plan.captain?.slot || null, snapshot }),
+      adminChannelId: adminChannel?.id || null
+    }).catch((error) => {
+      console.error(`[Roster] change record not saved: ${error.message || error}`);
+      return null;
+    });
+    const adminPost = adminChannel?.isTextBased?.()
+      ? await adminChannel.send({
+        content: pings || undefined,
+        embeds: [embed()],
+        components: [rosterAdminButtons(record, { teamUrl })],
+        allowedMentions: handler ? { parse: [], users: [handler] } : { parse: [], roles: config.rosterChangePingRoleIds }
+      }).catch(() => null)
+      : null;
+    if (record && adminPost) await saveRosterChange(record.id, { adminMessageId: adminPost.id }).catch(() => null);
+    // The roster list in the ticket shows the new roster.
+    await refreshRosterPanel(ticket, ticketChannel);
+    await appendAuditLog({ type: 'roster_change', ticketId, actorId: interaction.user.id, team: fresh.team.teamName, kind: wizard.change.kind, summary: plan.summary, sheetChange: plan.sheetChange, posted: Boolean(adminPost) }).catch(() => null);
+    await interaction.editReply({
+      content: [
+        plan.sheetChange ? '✅ The roster sheet is updated.' : '⚠️ The sheet was left for an admin to sort out.',
+        plan.summary,
+        adminPost ? `Admins were told in <#${config.rosterChangeChannelId}> to update FACEIT.` : '⚠️ The admin post failed, so tell the staff in this ticket.',
+        ...roleLines,
+        historyWarning
+      ].filter(Boolean).join('\n')
+    });
+  }
+}
+
+// Claim / Reassign / Priority / Close on a ticket header (staff only).
+async function handleTicketControl(interaction) {
+  const [kind, ticketId] = interaction.customId.split(':');
+  const ticket = await getTicket(ticketId);
+  if (!ticket || ticket.status !== 'open') {
+    await interaction.reply({ content: 'This ticket is already closed.', ephemeral: true });
+    return;
+  }
+  if (!canHandleTicket(interaction.member, ticket)) {
+    await interaction.reply({ content: 'Only staff can do that.', ephemeral: true });
+    return;
+  }
+  if (kind === 'ticket_claim') {
+    if (ticket.claimedBy === interaction.user.id) {
+      await interaction.reply({ content: "You're already handling this ticket.", ephemeral: true });
+      return;
+    }
+    const saved = await saveTicket(ticketId, { claimedBy: interaction.user.id, claimedTag: interaction.user.username, claimedAt: new Date().toISOString() });
+    // Claimed from the ticket's header or from the Tournament Operations alert: update that one in
+    // place, and the other one too.
+    if (interaction.message?.id === ticket.alertMessageId) {
+      await interaction.update(ticketAlertPayload(saved));
+      await refreshTicketHeader(saved);
+    } else {
+      await interaction.update(ticketHeaderPayload(saved));
+      await refreshTicketAlert(saved);
+    }
+    await appendAuditLog({ type: 'ticket_claimed', ticketId, actorId: interaction.user.id, takeOver: Boolean(ticket.claimedBy) }).catch(() => null);
+    return;
+  }
+  if (kind === 'ticket_reassign') {
+    await interaction.reply({
+      content: 'Who should handle this ticket?',
+      components: [new ActionRowBuilder().addComponents(new UserSelectMenuBuilder().setCustomId(`ticket_assign:${ticketId}`).setMinValues(1).setMaxValues(1))],
+      ephemeral: true
+    });
+    return;
+  }
+  if (kind === 'ticket_assign') {
+    const userId = interaction.values?.[0];
+    const user = userId ? await client.users.fetch(userId).catch(() => null) : null;
+    const saved = await saveTicket(ticketId, { claimedBy: userId, claimedTag: user?.username || userId, claimedAt: new Date().toISOString() });
+    await interaction.update({ content: `Reassigned to <@${userId}>.`, components: [] });
+    await refreshTicketHeader(saved);
+    await refreshTicketAlert(saved);
+    await appendAuditLog({ type: 'ticket_reassigned', ticketId, actorId: interaction.user.id, to: userId }).catch(() => null);
+    return;
+  }
+  if (kind === 'ticket_priority') {
+    const value = interaction.values?.[0];
+    if (!PRIORITIES[value]) {
+      await interaction.reply({ content: 'Pick a priority from the list.', ephemeral: true });
+      return;
+    }
+    const saved = await saveTicket(ticketId, { priority: value, priorityOverride: true, priorityReason: `Set by ${interaction.user.username}` });
+    await interaction.update(ticketHeaderPayload(saved));
+    await refreshTicketAlert(saved);
+    await appendAuditLog({ type: 'ticket_priority', ticketId, actorId: interaction.user.id, priority: value }).catch(() => null);
+    return;
+  }
+  if (kind === 'ticket_close') {
+    const reason = new TextInputBuilder().setCustomId('reason').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(500).setPlaceholder('Optional: how it was solved');
+    await interaction.showModal(new ModalBuilder().setCustomId(`ticket_close_submit:${ticketId}`).setTitle(`Close ticket ${ticketNumberText(ticket.number)}`)
+      .addLabelComponents(new LabelBuilder().setLabel('Reason (goes in the transcript)').setTextInputComponent(reason)));
+  }
+}
+
+// Every message in the channel, oldest first, for the transcript.
+async function ticketMessages(channel) {
+  const all = [];
+  let before;
+  for (let page = 0; page < 30; page += 1) {
+    const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
+    if (!batch?.size) break;
+    all.push(...batch.values());
+    before = batch.last().id;
+    if (batch.size < 100) break;
+  }
+  return all.map((message) => ({
+    createdAt: message.createdTimestamp,
+    author: message.author?.username || 'unknown',
+    content: message.content || '',
+    attachments: [...message.attachments.values()].map((file) => file.url),
+    embeds: message.embeds.map((embed) => [embed.title, embed.description].filter(Boolean).join(' — ').slice(0, 500))
+  }));
+}
+
+async function handleTicketClose(interaction) {
+  const ticketId = interaction.customId.slice('ticket_close_submit:'.length);
+  const ticket = await getTicket(ticketId);
+  if (!ticket || ticket.status !== 'open') {
+    await interaction.reply({ content: 'This ticket is already closed.', ephemeral: true });
+    return;
+  }
+  if (!canHandleTicket(interaction.member, ticket)) {
+    await interaction.reply({ content: 'Only staff can close tickets.', ephemeral: true });
+    return;
+  }
+  await interaction.deferReply({ ephemeral: true });
+  const reason = interaction.fields.getTextInputValue('reason')?.trim() || null;
+  const channel = interaction.channel;
+  const now = Date.now();
+  const transcript = buildTranscript(ticket, await ticketMessages(channel), { closedBy: interaction.user.username, reason, nowMs: now });
+  const receipts = config.ticketReceiptsChannelId ? await client.channels.fetch(config.ticketReceiptsChannelId).catch(() => null) : null;
+  const closed = { ...ticket, status: 'closed', closedBy: interaction.user.id, closedAt: new Date(now).toISOString(), closeReason: reason };
+  const header = buildTicketHeader(closed);
+  const sent = receipts?.isTextBased?.()
+    ? await receipts.send({
+      embeds: [new EmbedBuilder().setTitle(header.title).setDescription(`Closed by <@${interaction.user.id}>.`).addFields(header.fields).setColor(0x95a5a6)],
+      files: [{ attachment: Buffer.from(transcript, 'utf8'), name: `ticket-${ticket.id}.txt` }],
+      allowedMentions: { parse: [] }
+    }).catch((error) => {
+      console.error(`[Tickets] transcript for ${ticket.id} not posted: ${error.message || error}`);
+      return null;
+    })
+    : null;
+  if (!sent) {
+    await interaction.editReply("⚠️ The transcript couldn't be posted to Support Receipts, so the ticket was left open. Check the bot can post files there, then close again.");
+    return;
+  }
+  const closedTicket = await saveTicket(ticketId, { status: 'closed', closedBy: interaction.user.id, closedAt: closed.closedAt, closeReason: reason, transcriptMessageId: sent.id });
+  await refreshTicketAlert(closedTicket);
+  await appendAuditLog({ type: 'ticket_closed', ticketId, actorId: interaction.user.id, reason }).catch(() => null);
+  await interaction.editReply('Transcript saved to Support Receipts. Deleting this channel in 5 seconds.');
+  await channel.send({ content: `🔒 Ticket closed by <@${interaction.user.id}>${reason ? `: ${reason}` : ''}. This channel will be deleted in 5 seconds.`, allowedMentions: { parse: [] } }).catch(() => null);
+  setTimeout(() => {
+    channel.delete(`Ticket ${ticketNumberText(ticket.number)} closed`).catch((error) => console.error(`[Tickets] could not delete ${channel.id}: ${error.message || error}`));
+  }, 5000);
+}
+
+// Every 10 minutes: re-read each open roster ticket's next match (every 30 minutes per ticket) and
+// bump it to priority when the match is now within 24 hours (unless staff set the priority).
+let lastTicketPriorityCheckAt = 0;
+async function syncTicketPriorities(now = Date.now()) {
+  if (now - lastTicketPriorityCheckAt < 10 * 60 * 1000) return;
+  lastTicketPriorityCheckAt = now;
+  for (const ticket of await listTickets({ status: 'open' })) {
+    if (ticket.topic !== 'roster' || ticket.priorityOverride) continue;
+    let current = ticket;
+    if (now - (Date.parse(ticket.nextMatchCheckedAt || '') || 0) >= 30 * 60 * 1000) {
+      const next = await nextTeamMatch({ teamName: ticket.teamName, faceitUrl: ticket.teamFaceitUrl }, now);
+      current = await saveTicket(ticket.id, {
+        nextMatchCheckedAt: new Date(now).toISOString(),
+        ...(next.ok ? { nextMatchIso: next.startMs ? new Date(next.startMs).toISOString() : null, needsVerify: false } : {})
+      }) || ticket;
+    }
+    if (!shouldBumpRoster(current, now)) continue;
+    const saved = await saveTicket(ticket.id, { priority: 'priority', priorityReason: 'Next match within 24 hours (bumped)' });
+    const channel = await refreshTicketHeader(saved);
+    await refreshTicketAlert(saved);
+    const startSec = Math.floor(Date.parse(saved.nextMatchIso) / 1000);
+    await channel?.send?.({ content: `⏫ Bumped to **${priorityText('priority')}**: ${saved.teamName}'s next match is <t:${startSec}:R>.`, allowedMentions: { parse: [] } }).catch(() => null);
+    await appendAuditLog({ type: 'ticket_bumped', ticketId: ticket.id, nextMatchIso: saved.nextMatchIso }).catch(() => null);
+  }
+}
+
+// "Done on FACEIT" on the admin post: staff only; marks who did it and when, then disables the button.
+// The buttons under a roster change post: Done on FACEIT, Undo (when the bot can undo it) and the
+// team's FACEIT page. Old posts (no record) only have "roster_done".
+function rosterAdminButtons(record, { teamUrl = null, done = false, undone = false } = {}) {
+  const id = record?.id ? `:${record.id}` : '';
+  const buttons = [new ButtonBuilder().setCustomId(`roster_done${id}`).setLabel('Done on FACEIT').setStyle(ButtonStyle.Success).setDisabled(done || undone)];
+  if (record?.snapshot) buttons.push(new ButtonBuilder().setCustomId(`roster_undo${id}`).setLabel(undone ? 'Undone' : 'Undo').setStyle(ButtonStyle.Danger).setDisabled(undone));
+  const url = teamUrl || record?.teamUrl;
+  if (url) buttons.push(new ButtonBuilder().setLabel('Open team on FACEIT').setStyle(ButtonStyle.Link).setURL(url));
+  return new ActionRowBuilder().addComponents(buttons);
+}
+
+// The roster list in a roster ticket, refreshed from the sheet.
+async function refreshRosterPanel(ticket, channel = null) {
+  const ticketChannel = channel || await client.channels.fetch(ticket.channelId).catch(() => null);
+  if (!ticketChannel?.messages) return;
+  const reloaded = await freshRosterTeam(ticket);
+  if (!reloaded.team) return;
+  const panel = (await ticketChannel.messages.fetch({ limit: 30 }).catch(() => null))?.find((message) => message.author.id === client.user.id && message.embeds?.[0]?.title?.endsWith(' roster'));
+  if (panel) await panel.edit(rosterPanelPayload(ticket, reloaded.team)).catch(() => null);
+}
+
+// Tells the captain in their ticket (or by DM when the ticket is gone).
+async function tellRosterRequester(record, content) {
+  const payload = { content: `<@${record.requesterId}> ${content}`, allowedMentions: { users: [record.requesterId] } };
+  const channel = record.ticketChannelId ? await client.channels.fetch(record.ticketChannelId).catch(() => null) : null;
+  if (channel?.isTextBased?.() && await channel.send(payload).then(() => true).catch(() => false)) return true;
+  const user = await client.users.fetch(record.requesterId).catch(() => null);
+  return Boolean(user && await user.send({ content }).then(() => true).catch(() => false));
+}
+
+async function rosterAdminMessage(record) {
+  if (!record?.adminChannelId || !record.adminMessageId) return null;
+  const channel = await client.channels.fetch(record.adminChannelId).catch(() => null);
+  return channel?.messages ? channel.messages.fetch(record.adminMessageId).catch(() => null) : null;
+}
+
+// Stamps the admin post "Done on FACEIT" and tells the captain.
+async function markRosterDone(record, actorId, note = null) {
+  const now = Date.now();
+  const saved = await saveRosterChange(record.id, { doneAt: new Date(now).toISOString(), doneBy: actorId, doneNote: note });
+  const message = await rosterAdminMessage(record);
+  if (message) {
+    const original = message.embeds?.[0];
+    const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
+    embed.addFields({ name: 'Done on FACEIT', value: [`<@${actorId}> · <t:${Math.floor(now / 1000)}:f>`, note].filter(Boolean).join('\n').slice(0, 1024) }).setColor(0x2ecc71);
+    await message.edit({ embeds: [embed], components: [rosterAdminButtons(saved || record, { done: true })], allowedMentions: { parse: [] } }).catch(() => null);
+  }
+  const told = await tellRosterRequester(record, `✅ Your roster change for **${record.teamName}** is done on FACEIT: ${record.summary}`);
+  await appendAuditLog({ type: 'roster_change_done', actorId, rosterChangeId: record.id, toldCaptain: told }).catch(() => null);
+  return told;
+}
+
+// The FACEIT team compared with what the change should have done there.
+async function faceitRosterProblems(record) {
+  const teamId = faceitTeamIdFromUrl(record.teamFaceitUrl);
+  if (!teamId || !faceit || !config.faceitApiKey) return { checked: false, problems: [], note: null };
+  try {
+    const result = checkFaceitRoster(record.faceit, await faceit.getTeam(teamId));
+    return { ...result, note: result.checked && !result.problems.length ? '✅ FACEIT roster checked' : null };
+  } catch (error) {
+    return { checked: false, problems: [], note: `⚠️ Couldn't check FACEIT (${String(error.message || error).slice(0, 80)})` };
+  }
+}
+
+async function handleRosterDone(interaction) {
+  if (!isTicketStaff(interaction.member)) {
+    await interaction.reply({ content: 'Only admins can do that.', ephemeral: true });
+    return;
+  }
+  const [kind, recordId] = interaction.customId.split(':');
+
+  // Posts from before change records: stamp the post, nothing else.
+  if (kind === 'roster_done' && !recordId) {
+    const original = interaction.message.embeds?.[0];
+    const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
+    embed.addFields({ name: 'Done on FACEIT', value: `<@${interaction.user.id}> · <t:${Math.floor(Date.now() / 1000)}:f>` }).setColor(0x2ecc71);
+    await interaction.update({
+      embeds: [embed],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('roster_done').setLabel('Done on FACEIT').setStyle(ButtonStyle.Success).setDisabled(true),
+        ...(interaction.message.components?.[0]?.components || []).filter((button) => button.url).map((button) => new ButtonBuilder().setLabel(button.label || 'Open team on FACEIT').setStyle(ButtonStyle.Link).setURL(button.url))
+      )],
+      allowedMentions: { parse: [] }
+    });
+    await appendAuditLog({ type: 'roster_change_done', actorId: interaction.user.id, messageId: interaction.message.id }).catch(() => null);
+    return;
+  }
+
+  const record = recordId ? await getRosterChange(recordId) : null;
+  if (!record) {
+    await interaction.reply({ content: "That roster change isn't in the bot's records any more.", ephemeral: true });
+    return;
+  }
+  if (record.undoneAt) {
+    await interaction.reply({ content: `This change was undone by <@${record.undoneBy}>.`, ephemeral: true, allowedMentions: { parse: [] } });
+    return;
+  }
+
+  if (kind === 'roster_done' || kind === 'roster_doneforce') {
+    if (record.doneAt) {
+      await interaction.reply({ content: `Already marked done by <@${record.doneBy}>.`, ephemeral: true, allowedMentions: { parse: [] } });
+      return;
+    }
+    if (kind === 'roster_doneforce') {
+      await interaction.update({ content: 'Marking it done…', components: [] });
+      const told = await markRosterDone(record, interaction.user.id, '⚠️ Marked done while FACEIT still differed');
+      await interaction.editReply({ content: `Marked done.${told ? ' The captain was told.' : " Couldn't reach the captain."}` });
+      return;
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const check = await faceitRosterProblems(record);
+    if (check.problems.length) {
+      await interaction.editReply({
+        content: ['FACEIT doesn\'t match this change yet:', ...check.problems.map((problem) => `• ${problem}`), '', 'Fix it on FACEIT and press **Done on FACEIT** again, or mark it done anyway.'].join('\n'),
+        components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`roster_doneforce:${record.id}`).setLabel('Mark done anyway').setStyle(ButtonStyle.Secondary))]
+      });
+      return;
+    }
+    const told = await markRosterDone(record, interaction.user.id, check.note);
+    await interaction.editReply({ content: [`Marked done.${told ? ' The captain was told.' : " Couldn't reach the captain."}`, check.note].filter(Boolean).join('\n') });
+    return;
+  }
+
+  if (kind === 'roster_undo') {
+    const undo = rosterUndoPlan(record);
+    if (!undo.ok) {
+      await interaction.reply({ content: undo.error, ephemeral: true });
+      return;
+    }
+    await interaction.reply({
+      content: [
+        `Undo this change for **${record.teamName}**?`,
+        record.summary,
+        '',
+        'The roster sheet goes back to how it was, the Discord roles the change gave or took are reversed, and the captain is told.',
+        record.doneAt ? '⚠️ It was already marked done, so change FACEIT back too.' : null
+      ].filter((line) => line !== null).join('\n'),
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`roster_undoyes:${record.id}`).setLabel('Yes, undo it').setStyle(ButtonStyle.Danger))],
+      ephemeral: true
+    });
+    return;
+  }
+
+  if (kind === 'roster_undoyes') {
+    await interaction.update({ content: 'Undoing…', components: [] });
+    const undo = rosterUndoPlan(record);
+    if (!undo.ok) {
+      await interaction.editReply({ content: undo.error });
+      return;
+    }
+    const written = await scheduleSheet.applyRosterOps({
+      spreadsheetId: config.rosterSpreadsheetId,
+      sheetName: config.rosterSheetName,
+      teamName: record.teamName,
+      headerRow: record.headerRow,
+      expect: undo.expect,
+      expectCaptain: undo.expectCaptain,
+      ops: undo.ops,
+      linkLabel: config.rosterLinkLabel,
+      logLine: undo.logLine,
+      history: undo.history,
+      historySheetName: config.rosterHistorySheetName,
+      requestedBy: interaction.member?.displayName || interaction.user.globalName || interaction.user.username,
+      when: new Date().toISOString(),
+      whenText: historyWhenText(new Date(), config.defaultTimezone)
+    });
+    if (!written.ok) {
+      await interaction.editReply({ content: `❌ Couldn't undo it on the sheet: ${written.error}\nIf a later change touched the same players, undo that one first, or fix the sheet by hand.` });
+      return;
+    }
+    // Discord roles back the other way, newest first.
+    const roleLines = [];
+    const guild = interaction.guild;
+    for (const change of [...(record.roleChanges || [])].reverse()) {
+      const member = guild ? await guild.members.fetch(change.userId).catch(() => null) : null;
+      if (!member) {
+        roleLines.push(`⚠️ <@${change.userId}> isn't in the server, so their roles weren't changed back.`);
+        continue;
+      }
+      const ok = change.action === 'add'
+        ? await member.roles.remove(change.roleIds, 'Roster change undone').then(() => true).catch(() => false)
+        : await member.roles.add(change.roleIds, 'Roster change undone').then(() => true).catch(() => false);
+      const roles = change.roleIds.map((roleId) => `<@&${roleId}>`).join(' ');
+      roleLines.push(ok ? `🎭 ${change.action === 'add' ? 'Removed' : 'Gave back'} ${roles} ${change.action === 'add' ? 'from' : 'to'} <@${member.id}>.` : `⚠️ Couldn't change <@${member.id}>'s roles back (${roles}).`);
+    }
+    const now = Date.now();
+    const saved = await saveRosterChange(record.id, { undoneAt: new Date(now).toISOString(), undoneBy: interaction.user.id });
+    const message = await rosterAdminMessage(record);
+    if (message) {
+      const original = message.embeds?.[0];
+      const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
+      embed.addFields({ name: 'Undone', value: [`<@${interaction.user.id}> · <t:${Math.floor(now / 1000)}:f>`, ...roleLines].join('\n').slice(0, 1024) }).setColor(0x95a5a6);
+      await message.edit({ embeds: [embed], components: [rosterAdminButtons(saved || record, { undone: true })], allowedMentions: { parse: [] } }).catch(() => null);
+    }
+    const ticket = await getTicket(record.ticketId).catch(() => null);
+    if (ticket?.status === 'open') await refreshRosterPanel(ticket);
+    const told = await tellRosterRequester(record, `↩️ An admin undid your roster change for **${record.teamName}**: ${record.summary}`);
+    await appendAuditLog({ type: 'roster_change_undone', actorId: interaction.user.id, rosterChangeId: record.id, toldCaptain: told }).catch(() => null);
+    await interaction.editReply({
+      content: ['↩️ Undone. The roster sheet is back to how it was.', ...roleLines, told ? 'The captain was told.' : "⚠️ Couldn't reach the captain.", record.doneAt ? '⚠️ It was already done on FACEIT, so change FACEIT back too.' : null].filter(Boolean).join('\n'),
+      allowedMentions: { parse: [] }
+    });
+  }
+}
+
+// Every 10 minutes: roster changes not marked "Done on FACEIT" get a reminder (a reply to the admin
+// post, pinging the admin handling the ticket, else the roster change roles).
+let lastRosterReminderCheckAt = 0;
+async function remindRosterChanges(now = Date.now()) {
+  if (now - lastRosterReminderCheckAt < 10 * 60 * 1000) return;
+  lastRosterReminderCheckAt = now;
+  for (const record of await listOpenRosterChanges()) {
+    const ticket = record.ticketId ? await getTicket(record.ticketId).catch(() => null) : null;
+    const nextMatchMs = Date.parse(ticket?.nextMatchIso || '') || null;
+    const due = rosterReminderDue(record, {
+      now,
+      nextMatchMs,
+      everyHours: config.rosterDoneReminderHours,
+      maxReminders: config.rosterDoneReminderMax,
+      soonMinutes: config.rosterDoneSoonMinutes
+    });
+    if (!due) continue;
+    const message = await rosterAdminMessage(record);
+    if (!message) {
+      // The post was deleted (or Discord is down): give up after a few tries.
+      const misses = Number(record.adminMessageMisses || 0) + 1;
+      await saveRosterChange(record.id, misses >= 3 ? { adminMessageMisses: misses, adminMessageId: null } : { adminMessageMisses: misses }).catch(() => null);
+      continue;
+    }
+    const handler = ticket?.claimedBy || null;
+    const ping = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
+    const asked = Date.parse(record.createdAt || '') || now;
+    const text = due === 'soon'
+      ? `⏰ ${ping} **${record.teamName}** plays <t:${Math.floor(nextMatchMs / 1000)}:R> and this roster change isn't done on FACEIT yet.`
+      : `⏰ ${ping} This roster change for **${record.teamName}** (asked <t:${Math.floor(asked / 1000)}:R>) isn't done on FACEIT yet.`;
+    const sent = await message.reply({
+      content: text,
+      allowedMentions: handler ? { parse: [], users: [handler], repliedUser: false } : { parse: [], roles: config.rosterChangePingRoleIds, repliedUser: false }
+    }).then(() => true).catch(() => false);
+    if (!sent) continue;
+    await saveRosterChange(record.id, due === 'soon'
+      ? { soonRemindedAt: new Date(now).toISOString() }
+      : { lastRemindedAt: new Date(now).toISOString(), reminderCount: Number(record.reminderCount || 0) + 1 }).catch(() => null);
+  }
+}
+
+// --- Streaming applications -------------------------------------------------------------------
+// Every 5 minutes: new rows on the Streaming Application form's response tab are posted in
+// CASTER_APPLICATION_CHANNEL_ID pinging CASTER_APPLICATION_PING_IDS. The last row seen is kept in
+// sheet sync; the first run only records where the tab ends, so old applications aren't posted.
+const CASTER_APPLICATION_CHECK_MS = 5 * 60 * 1000;
+let lastCasterApplicationCheckAt = 0;
+
+async function postNewCasterApplications(now = Date.now()) {
+  if (!config.casterApplicationChannelId || scheduleSheet.mode !== 'apps-script') return;
+  if (now - lastCasterApplicationCheckAt < CASTER_APPLICATION_CHECK_MS) return;
+  lastCasterApplicationCheckAt = now;
+  const key = 'casterApplications';
+  const state = (await getSheetSync())[key] || {};
+  const lastSeen = Number.isInteger(state.lastRow) ? state.lastRow : null;
+  const result = await scheduleSheet.readCasterApplications(lastSeen);
+  if (!result.ok) {
+    if (state.error !== result.error) console.error(`[Applications] could not read the application sheet: ${result.error}`);
+    await updateSheetSync(key, { error: result.error, errorAt: new Date(now).toISOString() });
+    return;
+  }
+  if (lastSeen === null) {
+    await updateSheetSync(key, { lastRow: result.lastRow ?? 1, startedAt: new Date(now).toISOString(), error: null });
+    console.log(`[Applications] watching the application sheet from row ${result.lastRow ?? 1}.`);
+    return;
+  }
+  const channel = await client.channels.fetch(config.casterApplicationChannelId).catch(() => null);
+  if (!channel?.isTextBased?.()) {
+    console.warn('[Applications] CASTER_APPLICATION_CHANNEL_ID is not a channel the bot can post in.');
+    return;
+  }
+  let seen = lastSeen;
+  for (const entry of result.rows) {
+    if (!entry.values?.some((value) => String(value || '').trim())) {
+      seen = entry.row;
+      continue;
+    }
+    const app = parseApplication(result.headers, entry.values);
+    const memberId = app.discord ? await findMemberIdByName(channel.guild, app.discord).catch(() => null) : null;
+    let history = null;
+    if (memberId) {
+      const requests = await listStreamRequests({ requesterId: memberId });
+      const forms = selectFormCasts(requests, { since: config.postCastFormGateSince });
+      history = {
+        approved: requests.filter((request) => request.status === 'approved').length,
+        formsIn: forms.submitted.length,
+        formsTotal: forms.missing.length + forms.submitted.length
+      };
+    }
+    const card = buildApplicationCard(app, { memberId, history, sheetUrl: config.casterApplicationSheetUrl, rowNumber: entry.row });
+    const pings = config.casterApplicationPingIds.map((id) => `<@${id}>`).join(' ');
+    const sent = await channel.send({
+      content: pings || undefined,
+      embeds: [new EmbedBuilder().setTitle(card.title).setDescription(card.description).setColor(0x9146ff)],
+      allowedMentions: { parse: [], users: config.casterApplicationPingIds }
+    }).catch((error) => {
+      console.error(`[Applications] could not post row ${entry.row}: ${error.message || error}`);
+      return null;
+    });
+    if (!sent) break;
+    seen = entry.row;
+    await appendAuditLog({ type: 'caster_application_posted', row: entry.row, applicant: app.discord || null, memberId }).catch(() => null);
+  }
+  if (seen !== lastSeen) await updateSheetSync(key, { lastRow: seen, error: null, postedAt: new Date(now).toISOString() });
+}
+
+// Takes a withdrawn or revoked caster's link back off the match's row. Never throws.
+async function removeStreamLinkFromSheet(request, actorId = null) {
+  if (!request?.streamUrl || !parseFaceitMatchRoomLink(request.faceitUrl)) return null;
+  const row = buildStreamLinkSheetRow(request, { approvedBy: actorId, highlight: await sheetHighlightFor(request.matchId, { excludeRequestId: request.id }) });
+  try {
+    const result = await scheduleSheet.removeStreamLink(row);
+    if (result.ok) {
+      if (!result.skipped) {
+        console.log(`Schedule sheet: stream link ${result.removed ? 'removed from' : 'was not on'} row ${result.row || '?'} for ${request.matchup}.`);
+      }
+      await appendAuditLog({ type: 'stream_link_sheet_removed', matchId: request.matchId || null, requestId: request.id, actorId, skipped: Boolean(result.skipped), removed: Boolean(result.removed) }).catch(() => null);
+      return null;
+    }
+    console.error(`Schedule sheet stream link removal failed for ${request.matchup}: ${result.error}`);
+    await appendAuditLog({ type: 'stream_link_sheet_failed', matchId: request.matchId || null, requestId: request.id, actorId, error: result.error, action: 'remove' }).catch(() => null);
+    return `The stream link is still on the Google Sheet: ${result.error}`;
+  } catch (error) {
+    console.error('Schedule sheet stream link removal crashed:', error);
+    return `The stream link is still on the Google Sheet: ${error?.message || error}`;
+  }
+}
+
+function buildApprovedScheduleSheetRow({ stored, proposal, approvedBy, acceptedBy, channel }) {
+  const match = stored.match;
+  const details = getMatchDisplayDetails(match);
+  const discordChannelId = channel?.id || stored.discord?.channelId || '';
   return {
     embeds: [new EmbedBuilder().setTitle(header.title).setDescription(header.description).addFields(header.fields).setColor(header.color)],
     components: ticketControls(ticket)
@@ -9223,47 +10938,6 @@ async function handleRosterDone(interaction) {
   }
 }
 
-// Every 10 minutes: roster changes not marked "Done on FACEIT" get a reminder (a reply to the admin
-// post, pinging the admin handling the ticket, else the roster change roles).
-let lastRosterReminderCheckAt = 0;
-async function remindRosterChanges(now = Date.now()) {
-  if (now - lastRosterReminderCheckAt < 10 * 60 * 1000) return;
-  lastRosterReminderCheckAt = now;
-  for (const record of await listOpenRosterChanges()) {
-    const ticket = record.ticketId ? await getTicket(record.ticketId).catch(() => null) : null;
-    const nextMatchMs = Date.parse(ticket?.nextMatchIso || '') || null;
-    const due = rosterReminderDue(record, {
-      now,
-      nextMatchMs,
-      everyHours: config.rosterDoneReminderHours,
-      maxReminders: config.rosterDoneReminderMax,
-      soonMinutes: config.rosterDoneSoonMinutes
-    });
-    if (!due) continue;
-    const message = await rosterAdminMessage(record);
-    if (!message) {
-      // The post was deleted (or Discord is down): give up after a few tries.
-      const misses = Number(record.adminMessageMisses || 0) + 1;
-      await saveRosterChange(record.id, misses >= 3 ? { adminMessageMisses: misses, adminMessageId: null } : { adminMessageMisses: misses }).catch(() => null);
-      continue;
-    }
-    const handler = ticket?.claimedBy || null;
-    const ping = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
-    const asked = Date.parse(record.createdAt || '') || now;
-    const text = due === 'soon'
-      ? `⏰ ${ping} **${record.teamName}** plays <t:${Math.floor(nextMatchMs / 1000)}:R> and this roster change isn't done on FACEIT yet.`
-      : `⏰ ${ping} This roster change for **${record.teamName}** (asked <t:${Math.floor(asked / 1000)}:R>) isn't done on FACEIT yet.`;
-    const sent = await message.reply({
-      content: text,
-      allowedMentions: handler ? { parse: [], users: [handler], repliedUser: false } : { parse: [], roles: config.rosterChangePingRoleIds, repliedUser: false }
-    }).then(() => true).catch(() => false);
-    if (!sent) continue;
-    await saveRosterChange(record.id, due === 'soon'
-      ? { soonRemindedAt: new Date(now).toISOString() }
-      : { lastRemindedAt: new Date(now).toISOString(), reminderCount: Number(record.reminderCount || 0) + 1 }).catch(() => null);
-  }
-}
-
 // --- Streaming applications -------------------------------------------------------------------
 // Every 5 minutes: new rows on the Streaming Application form's response tab are posted in
 // CASTER_APPLICATION_CHANNEL_ID pinging CASTER_APPLICATION_PING_IDS. The last row seen is kept in
@@ -9349,33 +11023,6 @@ async function removeStreamLinkFromSheet(request, actorId = null) {
     console.error('Schedule sheet stream link removal crashed:', error);
     return `The stream link is still on the Google Sheet: ${error?.message || error}`;
   }
-}
-
-function buildApprovedScheduleSheetRow({ stored, proposal, approvedBy, acceptedBy, channel }) {
-  const match = stored.match;
-  const details = getMatchDisplayDetails(match);
-  const discordChannelId = channel?.id || stored.discord?.channelId || '';
-  return {
-    approvedAt: new Date().toISOString(),
-    matchName: `${match.teamA} vs ${match.teamB}`,
-    teamA: match.teamA || '',
-    teamB: match.teamB || '',
-    teamAScore: match.teamAScore,
-    teamBScore: match.teamBScore,
-    stage: details.stage || '',
-    round: details.round || '',
-    group: details.group || '',
-    scheduledAt: proposal?.scheduledAt || match.scheduledAt || '',
-    scheduledAtIso: proposal?.scheduledAtIso || '',
-    timezone: proposal?.timezone || config.defaultTimezone,
-    faceitUrl: match.faceitUrl || '',
-    discordChannelId,
-    discordChannelUrl: discordChannelId ? `https://discord.com/channels/${stored.discord?.guildId || config.discordGuildId}/${discordChannelId}` : '',
-    proposedBy: proposal?.proposedBy || '',
-    acceptedBy: acceptedBy || proposal?.acceptedBy || '',
-    approvedBy,
-    kind: proposal?.kind || 'schedule'
-  };
 }
 
 function adminDecisionEmbed({ approved, stored, proposal, adminId }) {
@@ -9983,6 +11630,7 @@ async function runStreamOperationsTick(now = Date.now()) {
   await runPrepPacks(now).catch((error) => console.error('Prep packs failed:', error));
   await syncTeamInfo(now).catch((error) => console.error('Team Info sync failed:', error));
   await runSocialInfo(now).catch((error) => console.error('Social info failed:', error.message || error));
+  await runScheduleChangeWatch(now).catch((error) => console.error('Schedule change watch failed:', error.message || error));
   await fillSeasonMatchStats().catch((error) => console.error('Season match stats fill failed:', error.message || error));
   await syncSheetResultsAndStats(now).catch((error) => console.error('Sheet results/stats sync failed:', error));
   await postNewCasterApplications(now).catch((error) => console.error('Caster applications failed:', error));
@@ -11915,4 +13563,144 @@ async function refreshSocialCards(now = Date.now()) {
       await saveMainStreamCoverage(coverage.matchId, { socialState: state, ...(state === 'done' && result ? { socialDone: true } : {}) });
     }
   }
+}
+
+
+// --- Change watch: keep the Schedule post and the Social Media team in step with the data ---
+// Every minute the saved data (crew, stream, approved time, on/off the main stream, tonight's
+// community casts) is compared with what was last announced, whatever changed it (a command, the
+// crew form, a crew member dropping out, a reschedule):
+// - the Schedule channel post is edited in place; on a new time the crew is pinged;
+// - the social roundup and match card are edited, and a "Change" notice is posted in
+//   SOCIAL_CHANNEL_ID saying what was and what is now, since an edit alone is silent. Main stream
+//   notices ping the match's Social Media person (else SOCIAL_PING_ROLE_ID).
+// A notice is only sent for facts that were already out: the Schedule post, the match card or
+// that night's roundup was up.
+
+const CHANGE_COLOR = 0xe67e22;
+const REMOVED_COLOR = 0x7f8c8d;
+
+function roundupPosted(sync, startMs) {
+  return Number.isFinite(startMs) && Boolean(sync[`social:roundup:${sheetSlotFor(startMs).dateKey}`]?.messageId);
+}
+
+function socialAnnounced(coverage, sync, startTimes) {
+  return Boolean(coverage.scheduleMessageId
+    || sync[`social:card:${coverage.matchId}`]?.messageId
+    || startTimes.some((startMs) => roundupPosted(sync, startMs)));
+}
+
+// The match card if it is up, else that night's roundup: what a notice replies to.
+function socialPostFor(sync, matchId, startMs) {
+  return sync[`social:card:${matchId}`]?.messageId
+    || (Number.isFinite(startMs) ? sync[`social:roundup:${sheetSlotFor(startMs).dateKey}`]?.messageId : null)
+    || null;
+}
+
+// `crew` (main stream notices only) pings the match's Social Media person, or the
+// SOCIAL_PING_ROLE_ID role when nobody is assigned. Community cast notices ping nobody.
+async function postSocialNotice(card, { color = CHANGE_COLOR, replyTo = null, crew = null } = {}) {
+  const channel = await socialChannel();
+  if (!channel) return null;
+  const userId = crew?.social || null;
+  const roleId = crew && !userId ? config.socialPingRoleId : null;
+  return channel.send({
+    content: userId ? `<@${userId}>` : roleId ? `<@&${roleId}>` : undefined,
+    embeds: [socialEmbed(card, color)],
+    reply: replyTo ? { messageReference: replyTo, failIfNotExists: false } : undefined,
+    allowedMentions: { parse: [], users: userId ? [userId] : [], roles: roleId ? [roleId] : [], repliedUser: false }
+  }).catch(() => null);
+}
+
+// Edits Schedule posts that no longer match the data (mostly a new approved time; crew and stream
+// changes made by commands have already edited it).
+async function refreshStaleSchedulePosts(now) {
+  for (const { coverage, startMs } of await crewBookings()) {
+    if (!coverage.scheduleMessageId || now > startMs + SOCIAL_CARD_UNTIL_MS) continue;
+    const scheduleIso = await approvedScheduleIso(coverage.matchId);
+    if (mainStreamSchedulePostContent(coverage, scheduleIso) === coverage.schedulePostContent && coverage.schedulePostControls === SCHEDULE_POST_CONTROLS) continue;
+    const timeChanged = coverage.schedulePostContent !== undefined && (coverage.schedulePostIso || null) !== (scheduleIso || null);
+    const result = await publishMainStreamSchedulePost(coverage, { editOnly: true });
+    if (!result.ok) continue;
+    await appendAuditLog({ type: 'main_stream_schedule_post_refreshed', matchId: coverage.matchId, timeChanged }).catch(() => null);
+    const crewIds = crewUserIds(coverage.crew || {});
+    if (!timeChanged || !scheduleIso || !crewIds.length) continue;
+    const channel = await client.channels.fetch(coverage.scheduleChannelId).catch(() => null);
+    await channel?.send?.({
+      content: `🕒 ${crewIds.map((id) => `<@${id}>`).join(' ')}: **${coverage.matchup}** has a new time: ${discordTimestamp(scheduleIso, 'F')}. ${result.url}`,
+      allowedMentions: { parse: [], users: crewIds }
+    }).catch(() => null);
+  }
+}
+
+async function runScheduleChangeWatch(now = Date.now()) {
+  await refreshStaleSchedulePosts(now).catch((error) => console.error('[Schedule] post refresh failed:', error.message || error));
+  if (!config.socialChannelId) return;
+  const sync = await getSheetSync();
+  // The first run only notes how things stand; nothing that happened before it is announced.
+  const firstRun = !sync['social:watch'];
+  const notices = [];
+
+  for (const { coverage, startMs } of await crewBookings()) {
+    if (coverage.socialDone || now > startMs + SOCIAL_CARD_UNTIL_MS) continue;
+    const [teamA, teamB] = teamsOf(coverage.matchup, coverage.teamA, coverage.teamB);
+    const crew = coverage.crew || {};
+    const streamUrl = mainStreamUrlFor(coverage);
+    const facts = mainStreamFacts({ startMs, teamA, teamB, streamUrl, crew });
+    const before = coverage.socialWatch || null;
+    const announced = socialAnnounced(coverage, sync, [before?.startMs, startMs]);
+    if (before && JSON.stringify(before) === JSON.stringify(facts) && coverage.socialWatchAnnounced === announced) continue;
+    if (before && coverage.socialWatchAnnounced) {
+      const changes = describeMainStreamChanges(before, facts);
+      if (changes.length) notices.push({ matchId: coverage.matchId, startMs, crew, changes, card: buildChangeCard({ title: `${teamA} vs ${teamB}`, lines: changes }) });
+    } else if (!before && !firstRun && roundupPosted(sync, startMs)) {
+      // Put on the main stream after that night's roundup went up.
+      notices.push({ matchId: coverage.matchId, startMs, crew, changes: ['added'], card: buildAddedCard({ startMs, teamA, teamB, streamUrl, crew }) });
+    }
+    // Not saved for a match taken off the main stream in the meantime (that would bring it back).
+    if (await getMainStreamCoverage(coverage.matchId)) {
+      await saveMainStreamCoverage(coverage.matchId, { socialWatch: facts, socialWatchAnnounced: announced });
+    }
+  }
+
+  // Tonight's community casts, once the roundup is up.
+  const { dateKey } = easternParts(now);
+  const roundupKey = `social:roundup:${dateKey}`;
+  const roundup = sync[roundupKey];
+  if (roundup?.messageId) {
+    const community = communityFacts((await streamedMatchesBetween(dateKey, dateKey)).community);
+    if (JSON.stringify(roundup.community || null) !== JSON.stringify(community)) {
+      const changes = roundup.community ? describeCommunityChanges(roundup.community, community) : [];
+      if (changes.length) notices.push({ matchId: null, replyTo: roundup.messageId, changes, card: buildChangeCard({ title: 'Tonight\'s community streams', lines: changes }) });
+      await updateSheetSync(roundupKey, { community });
+    }
+  }
+  if (firstRun) await updateSheetSync('social:watch', { startedAt: new Date(now).toISOString() });
+  if (!notices.length) return;
+
+  // Bring the roundup and the cards up to date first, then say what changed.
+  lastSocialRefreshAt = 0;
+  await runSocialInfo(now).catch((error) => console.error('Social info failed:', error.message || error));
+  const posts = await getSheetSync();
+  for (const notice of notices) {
+    const sent = await postSocialNotice(notice.card, { crew: notice.crew || null, replyTo: notice.replyTo || socialPostFor(posts, notice.matchId, notice.startMs) });
+    await appendAuditLog({ type: 'social_change_notice', matchId: notice.matchId, changes: notice.changes, posted: Boolean(sent) }).catch(() => null);
+  }
+}
+
+// A match taken off the main stream: the match card (if up) says so, the roundup drops it on the
+// next pass and a notice goes out. Returns true when the Social Media team was told.
+async function announceMainStreamRemoved(coverage) {
+  if (!config.socialChannelId || coverage.socialDone) return false;
+  const sync = await getSheetSync();
+  const startMs = coverage.socialWatch?.startMs ?? Date.parse(await approvedScheduleIso(coverage.matchId) || coverage.faceitScheduledAtIso || '');
+  if (Number.isFinite(startMs) && Date.now() > startMs + SOCIAL_CARD_UNTIL_MS) return false;
+  if (!socialAnnounced(coverage, sync, [startMs])) return false;
+  const [teamA, teamB] = teamsOf(coverage.matchup, coverage.teamA, coverage.teamB);
+  const card = buildRemovedCard({ startMs: Number.isFinite(startMs) ? startMs : null, teamA, teamB });
+  const replyTo = socialPostFor(sync, coverage.matchId, startMs);
+  const cardKey = `social:card:${coverage.matchId}`;
+  if (sync[cardKey]?.messageId) await postOrEditSocial(cardKey, card, { color: REMOVED_COLOR });
+  lastSocialRefreshAt = 0;
+  return Boolean(await postSocialNotice(card, { color: REMOVED_COLOR, replyTo, crew: coverage.crew || {} }));
 }

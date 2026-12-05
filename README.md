@@ -327,7 +327,7 @@ For a season rollover, assign a brand-new `TEAM_MAPPING_SEASON_ID`, set `CREATE_
 
 Authorized staff can submit a schedule inside a match room without team confirmation. Normal scheduling is `!schedule November 3 8 PM ET`. To bypass the configured window, a reason is mandatory: `!schedule November 11 9 PM ET --force production conflict`. Every staff submission is sent to the internal Discord with **Admin approve** and **Admin deny** buttons; the channel is marked yellow and Google Sheets is updated only after approval.
 
-Veto setup requires the playoff championship ID in `PLAYOFF_SOURCE_IDS`, exactly seven maps in `VETO_MAP_POOL`, and seeds, which are worked out from the FACEIT playoff bracket (Upper Bracket Round 1) unless `VETO_SEEDS` or `/cf veto action:seeds` sets them. The FACEIT Open API match payload does not provide a verified tournament seed, so the bot never substitutes Elo, standings, or bracket position. `/cf veto action:seeds` stores a persistent per-match override; for the Grand Final, also set `advantage_team` to the actual upper-bracket winner (or configure `VETO_ADVANTAGE_TEAM`). `/cf veto action:start|inspect|reset|cancel` manages a linked playoff room. BO3 uses ban, ban, pick, pick, ban, ban, decider. Grand Final uses two bans and four picks; the remaining map is awarded to the explicitly configured upper-bracket winner for a 1-0 start and is not played. Veto output is Discord-only and must be entered into FACEIT by staff.
+Veto setup requires the playoff championship ID in `PLAYOFF_SOURCE_IDS`, exactly seven maps in `VETO_MAP_POOL`, and seeds, which are worked out from the FACEIT playoff bracket (Upper Bracket Round 1) unless `VETO_SEEDS` or `/cf veto action:seeds` sets them. The FACEIT Open API match payload does not provide a verified tournament seed, so the bot never substitutes Elo, standings, or bracket position. `/cf veto action:seeds` stores a persistent per-match override; for the Grand Final, also set `advantage_team` to the actual upper-bracket winner (or configure `VETO_ADVANTAGE_TEAM`). `/cf veto action:start|inspect|reset|cancel` manages a linked playoff room. BO3 uses ban, ban, pick, pick, ban, ban, decider. Grand Final uses two bans and four picks; the remaining map is awarded to the explicitly configured upper-bracket winner for a 1-0 start and is not played. Staff must enter the veto result into FACEIT by hand (the bot can also send it to the website: `VETO_WEBSITE_ENDPOINT`).
 
 Streamers use `/request stream`. Typing the old `!request` gets a reply pointing to `/request stream`. Requests require only a FACEIT matchroom link, a Twitch/YouTube/Kick channel URL, and an X/Twitter profile URL. Any number of casters may be approved for the same match. The bot reads the matchup and schedule from FACEIT, prevents duplicate active requests from the same caster, and gives the requester a one-click cancel button. Valid FACEIT links are grouped by match ID and checked every `STREAM_SCHEDULE_CHECK_MINUTES` (15-30 minutes); newly posted schedules, reschedules, removed schedules, cancellations, and completion update every active request. A schedule change is sent only to the casters who requested that match (pending or approved), by DM or, if their DMs are closed, in the channel they requested from. Tournament Ops are not pinged; the staff card is edited in place to show the new time. Invalid links remain reviewable but are clearly marked as ineligible for grouping, automatic schedule monitoring, and connection delivery. `STREAM_REQUEST_CHANNEL_ID` receives race-safe Approve/Deny controls, and FACEIT is refreshed immediately before approval.
 
@@ -359,11 +359,11 @@ Flow:
 
 ### Who gets the connection details
 
-Every caster approved for the match gets their own DM, one per caster. That includes casters whose FACEIT link could not be verified when they submitted (matched on the room in their link) and casters whose website publish is still failing. A caster approved after the IP was already entered is DMed the saved details at approval, and the approver is told. When a DM fails (DMs closed or the bot blocked), staff are told which caster by name so it can be sent another way. Casters only ever get the community casters' IP, never the main stream's.
+Every caster approved for the match gets their own DM, one per caster. That includes casters whose FACEIT link could not be verified when they submitted (matched on the room in their link) and casters whose website publish is still failing. A caster approved after the IP was already entered is DMed the saved details at approval, and the approver is told. When a DM fails (DMs closed or the bot blocked), staff are told which caster by name so it can be sent another way. Casters never get the main stream's IP, and while a match is on the main stream they get no IP at all (see below).
 
 ### #request-ip (`REQUEST_IP_CHANNEL_ID`)
 
-When `REQUEST_IP_CHANNEL_ID` is set, that channel is the one place for match IPs. The **Caster Connection Needed** and **Main Stream Connection Needed** prompts are posted there instead of `STREAM_REQUEST_CHANNEL_ID`, and every CSTV connect or IP staff enter for any match (prompt or `!sendip`) is posted there in a copyable line, tagged with who entered it and how many approved casters it was DMed to. The main stream's IP is posted as **📺 MAIN STREAM** and pings the crew; on a main stream match the community casters' IP is posted as **🔌 COMMUNITY** ("community casters only, not the main stream") with no crew ping. Entering new details for a match posts them again. The official Twitch link is never posted. Audit event: `request_ip_posted` (the value itself is never logged). Because the prompt buttons check the Tournament Ops role in `STREAM_STAFF_GUILD_ID`, the channel should live in that server; admins can press them anywhere.
+When `REQUEST_IP_CHANNEL_ID` is set, that channel is the one place for match IPs. The **Caster Connection Needed** and **Main Stream Connection Needed** prompts are posted there instead of `STREAM_REQUEST_CHANNEL_ID`, and every CSTV connect or IP staff enter for any match (prompt or `!sendip`) is posted there in a copyable line, tagged with who entered it and how many approved casters it was DMed to. The main stream's IP is posted as **📺 MAIN STREAM** and pings the crew; a main stream match has no community casters' IP. Entering new details for a match posts them again. The official Twitch link is never posted. Audit event: `request_ip_posted` (the value itself is never logged). Because the prompt buttons check the Tournament Ops role in `STREAM_STAFF_GUILD_ID`, the channel should live in that server; admins can press them anywhere.
 
 ### Main stream (`/cf mainstream`)
 
@@ -385,21 +385,21 @@ For the IP: the bot cannot read server IPs from FACEIT, so it forwards what staf
 
 Every main stream match gets a **Main Stream Connection Needed** prompt at match time (the same time the caster prompt goes out), once, with a **Submit Main Stream Connect** button (same form and season password box as the caster one); it is skipped if the main stream IP was already entered. `!sendip LINK main IP:PORT` sends it sooner, and `!sendip LINK main` alone reposts the prompt. Entering new details later posts them again. The official Twitch link delivery type is never posted there. Keep `#request-ip` private to the production crew; the post contains the connect command. Audit events: `main_stream_requested`, `main_stream_connection_entered` and `request_ip_posted` (the connection value is never logged).
 
-#### Two IPs on a main stream match
+#### No IP for community casters on a main stream match
 
-The community casters and the main stream connect with **different IPs**, and the bot keeps them apart:
+While a match is on the main stream, its community casters get **no IP**, even when they are approved for it:
 
-| | Community casters' IP | Main stream's IP |
-|---|---|---|
-| Prompt at match time | **Caster Connection Needed (community casters)** (only when casters are approved) | **Main Stream Connection Needed** (always) |
-| `!sendip` | `!sendip LINK community IP:PORT` | `!sendip LINK main IP:PORT` |
-| Goes to | DMs to approved casters, plus a **🔌 COMMUNITY** line in #request-ip | **📺 MAIN STREAM** post in #request-ip pinging the crew |
-| Caster approved later | DMed this one | never DMed |
+- The **Caster Connection Needed** prompt is not posted for it. One already open when the match goes on the main stream loses its buttons, and pressing **Submit CSTV Connect** on an older one is refused.
+- `!sendip LINK IP:PORT` sets the main stream's IP (posted in #request-ip for the crew, never DMed). `!sendip LINK community …` is refused.
+- A caster approved later is not DMed an IP saved for the match earlier; the approver is told why.
+- An IP DMed to casters before the match went on the main stream cannot be taken back; the `/cf mainstream` reply warns when that happened.
+- The official Twitch link is not an IP and can still be sent to casters from an open prompt.
 
-Without `main` or `community`, `!sendip` sets the main stream's IP when the match is only on the main stream (no approved casters) and the community casters' IP otherwise; the bot's reply always says which one it set. Main stream matches whose single IP was already posted for the crew before this split keep it as their main stream IP.
+Take the match off the main stream (`remove:True`) and its casters are treated normally again: the caster prompt goes out at match time (or straight away if that has passed). Audit event when an IP for casters is refused: `stream_connection_blocked_main_stream`.
 
 It also tells the two teams in their match channel, once per match: a red "📺 This match will be on the main stream!" embed saying the match **will be casted live by** the official stream (the picked stream's channel name), with the approved match time, a Watch link and the FACEIT Matchroom. Running the command again does not repost it. If no match channel is found, the staff reply says so. Audit event: `main_stream_coverage_posted`.
 
+**Edit from the Schedule post.** Once the match is posted in the Schedule channel, the post itself carries the controls, so nothing needs the match link again: the **Which stream?** dropdown, **Edit production crew** (the crew form, with the current crew filled in) and **Take off main stream** (asks first, then does what `remove:True` does). Only admins and stream staff can use them; anyone else gets a private "staff only" reply. Posts made before the controls existed get them within a minute of the bot starting.
 **Production crew.** Set the crew with the command options above, or with the reply's buttons. The reply has a **Which stream?** dropdown and an **Add production crew** button (stream staff only). The dropdown lists `MAIN_STREAM_URLS` (default `playcrossfire`, `playcrossfirecs`, `playcrossfirecs2`; the first is preselected). Changing it later updates the schedule post and the teams' notice if they are already up. The button opens a form with user pickers: **Casters** (one or two: Caster 1 and Caster 2, required), **Producer** (required), **Observer**, **Admin** and **Social Media**. Once Caster 1 and Producer are set, the match is posted in `PRODUCTION_SCHEDULE_CHANNEL_ID` (default: the Schedule channel) in the usual format, pinging the crew:
 
 ```
@@ -422,11 +422,14 @@ The date and time are the approved match time as Discord timestamps, so everyone
 
 #### Social info (Social Media team)
 
-Facts for the Social Media team to write their own posts, in `SOCIAL_CHANNEL_ID`, with no pings:
+Facts for the Social Media team to write their own posts, in `SOCIAL_CHANNEL_ID`. Only main stream change notices ping anyone:
 
 - **Daily at `SOCIAL_POST_TIME` (4 PM ET): "Tonight on stream".** Main stream games with time, both teams (with their X handles), the stream and the production crew (casters, producer, observer), then every community-cast game tonight with its caster channels (co-casts together). Posted once something is on stream that day; edited when a crew, cast or time changes.
 - **`SOCIAL_CARD_LEAD_MINUTES` (2 hours) before each main stream match: "Social info" (before-game post).** Time in ET and CT, stream, crew, round, team tags ("none on file" when missing), what's at stake, form (each team's record, streak and group place), head to head this season (or "First meeting this season"), storylines and players to watch from the prep pack, and maps (filled in when they lock). What's at stake for a group match plays out every result of the group's remaining games with the top `GROUP_ADVANCE_COUNT` (2) going through: "Elimination match." when a loss knocks a team out, "a win sends them through", "already through" / "can't advance anymore", and, in a team's last group game, "a loss leaves them relying on other results or tiebreaks" (ties on wins count as undecided). The prep pack's What's at stake shows the same. A "🔴 LIVE NOW" line is added at the start and taken off when the match ends.
 - **When FACEIT finishes the match: "Final" (after-game post).** Its own message, as a reply to the before-game post: the result, each map's score, the match's top player (most kills), both teams' X tags and the stream.
+- **When something already announced changes: "Change" notice.** Every minute the bot compares the saved data with what it last announced, whatever changed it (`/cf mainstream`, the crew form, a crew member dropping out, a reschedule). An edit is silent, so besides editing the roundup and the match card it posts a short notice, as a reply to the post it corrects: `Producer: ~~@old~~ → @new`, and the same for casters, observer, time, stream and teams. A match taken off the main stream gets "❌ Off the main stream" (its match card says so too), one put on after tonight's roundup gets "➕ Now on the main stream", and a community cast added, cancelled, moved or re-channelled tonight gets a notice under the roundup. Notices only go out for facts that were already up (the Schedule post, the match card or that night's roundup); admin and social-media crew changes are not announced here. Every main stream notice (change, on, off) @mentions the match's Social Media person from the crew; if nobody is assigned it pings the `SOCIAL_PING_ROLE_ID` role (the Media team by default; `none` turns that off). Community cast notices ping nobody.
+
+The Schedule channel post is kept in step the same way: if it no longer matches the data (for example a new approved time) it is edited in place, and on a new time the crew is pinged with the new time. A Schedule post staff deleted by hand is not posted again.
 
 Team X handles come from an **X** column on the Team Info tab (a handle like `@team` or an x.com link); `/crossfire teamnotes team: x:` sets it. They are left out of the prep pack notes and links.
 
@@ -577,7 +580,7 @@ Older matches are loaded from the FACEIT hub in the background, a page at a time
 - **Live games board:** one pinned message listing every match drafting or live, with a link to its card; "No Arena games live right now." when there are none.
 - **Draft card:** when a game pops and the captains are picking, a card in arena-games lists the players not picked yet and each team so far, with CF rating, games, win %, K/D, ADR and Rating from Arena games. It is edited as players are picked and becomes the live match card when the draft is done. No pings. The "not picked yet" list shows only if FACEIT lists those players on the match during the draft; the bot logs what FACEIT sent once per draft (`[Arena] draft ...`). `ARENA_DRAFT_CARD=false` turns the card off.
 - **Tables:** the draft, live and finished match cards and both pinned leaderboards use code-block tables so the columns line up. The finished card is a scoreboard per team (K, D, A, ADR, Rating and the CF rating change; `*` marks a protected loss). The server is not shown: Arena games are always in Chicago.
-- **Gladiator role:** on (`ARENA_GLADIATORS=false` turns it off, and the votes with it). A role for people who keep playing Arena, given and removed by the bot to players with a linked account. Earned with at least 10 Arena games ever and 3 of the last 20 finished games. Who holds it on the day it is switched on is worked out from the match history; from that day everyone's missed games are counted from zero (the bot remembers the day). Once 20 games have finished without a holder, a 14-day timer starts: one game clears it, otherwise the role is removed. Players with 100 or more games get 40 games before the timer, and one game brings the role back after losing it. Nobody is messaged about it: the warning DMs (when a timer starts, and 3 days before it ends) are written but parked, off unless `ARENA_GLADIATOR_DMS=true`. A role named "Gladiator" is reused, a missing one is made (`ARENA_GLADIATOR_ROLE_ID` names it instead). The rules are in `src/gladiator.js`.
+- **Gladiator role:** on (`ARENA_GLADIATORS=false` turns it off, and the votes with it). A role for people who keep playing Arena, given and removed by the bot to players with a linked account. Earned with at least 10 Arena games ever and 3 of the last 20 finished games. Who holds it on the day it is switched on is worked out from the match history; from that day everyone's missed games are counted from zero (the bot remembers the day). Once 20 games have finished without a holder, a 14-day timer starts: one game clears it, otherwise the role is removed. Players with 100 or more games get 40 games before the timer, and one game brings the role back after losing it. Nobody is messaged about it: the warning DMs (when a timer starts, and 3 days before it ends) are written but parked, off unless `ARENA_GLADIATOR_DMS=true`. A role named "Gladiator" is reused, a missing one is made (`ARENA_GLADIATOR_ROLE_ID` names it instead). When the bot gives someone the role it posts "Welcome to the pit" in the Gladiator channel (`ARENA_GLADIATOR_CHANNEL_ID`, `1578468384344113295`), pinging them, with what the role is for and how to keep it; when it takes the role away it posts that they left the pit and how to earn it back. Several changes at once share one post. Roles given or removed by hand are not announced. `ARENA_GLADIATOR_CHANNEL_ID=none` turns the posts off. The rules are in `src/gladiator.js`.
 - **Arena votes:** need the Gladiator role on. Staff and Arena Admins run `/arena poll start` with a question, 2 to 5 options and how many hours it stays open (72 by default). The vote is posted in the Arena bulletin channel (`ARENA_POLL_CHANNEL_ID`) with a button per option. Only people who held Gladiator when it opened can vote, one vote each, changeable until it closes. The message shows the live split as a bar per option with its share and votes, like a Discord poll; when it closes (on time, or with `/arena poll close`) the bot adds the result and removes the buttons. `/arena poll cancel` ends it with no result. A vote that counts gets no reply: the bars just move. Someone who cannot vote gets a private note saying why. `/arena poll votes` shows staff who voted for what, only to them. No pings. The code is in `src/arenaPolls.js`.
 - **Queue status:** off. FACEIT's API does not return who is waiting in the hub queue (its queue, matchmaking and hub endpoints were all tried against the real hub), and the Queue voice channel is not the same thing. `ARENA_QUEUE_STATUS=true` posts a pinned message with who is in the Queue voice channel; with it off, a queue message posted earlier is deleted.
 
@@ -632,9 +635,81 @@ Runs in the match room for playoff matches (Rules 3.4); staff enter the result i
 - **Stand-in captain** (only with `VETO_CAPTAIN_ONLY=true`): `/cf veto action:standin user:@player` in the match room lets a player with that team's role act as captain for this match only (run it again to remove them; without `user:` it lists them). The team mapping is not changed.
 - **Result:** when the veto finishes, the result (maps, sides) is posted in the staff channel and in the match room pinging both teams. Teams don't ban servers. Main stream crews get the maps in the match stats (prep) channel, not on the Schedule post. The caster prep pack shows the sides and knife round.
 - **Staff:** the veto message has **Staff: Pause / Resume**, **Staff: Undo last step** and **Staff: Reset** buttons (reset asks first; Undo stays on a finished veto). `/cf veto action:` has `start` (also resumes a paused veto), `pause`, `resume`, `undo`, `reset`, `standin`, `inspect`, `cancel`, `seeds` and `maps` (`/cf veto action:maps maps:Dust2 Mirage Nuke Ancient Inferno Anubis Cache` sets the seven-map pool for every veto and replaces `VETO_MAP_POOL`; without `maps:` it shows the pool). While paused the clock is stopped and nobody can choose; on resume the team gets the full time again.
+- **Website:** with `VETO_WEBSITE_ENDPOINT` set, every change to a veto (start, each ban, pick, side and server ban, pause, resume, a timed-out turn, undo, reset, cancel, the result) is sent to the website as it happens (src/vetoPublisher.js). If the site is down, the veto in Discord carries on and the bot sends the newest state again once a minute until the site takes it. At startup it sends every veto it has, so the site catches up on anything it missed. A veto nobody finished (still in progress 12 hours after both its last change and its match time) is canceled by the bot, so the site stops showing it as live; staff can still reset it. Empty = not sent. See "Veto website contract" below.
 
 `node tools/veto-sim.js` opens a local page (http://localhost:3210) that runs the bot's real veto code (src/veto.js) against a pretend Discord: a match room and the veto staff channel with every message, edit, delete and ping the bot would make, buttons you click as either team's captain or player, staff, or someone on neither team, `/cf veto` and `/crossfire veto`, and a clock you move forward to see the reminders and the automatic start. It has its own data file in a temp folder, so the bot's data is never touched. Restart it after changing the veto code.
 
+### Veto website contract
+
+Each veto change is one request:
+
+```
+POST {VETO_WEBSITE_ENDPOINT}            e.g. https://www.crossfire.to/api/vetoes
+Authorization: Bearer {VETO_WEBSITE_API_KEY, or CROSSFIREBOT_API_KEY}
+Content-Type: application/json
+Idempotency-Key: veto-{match_id}-{veto_version}
+```
+
+The body is always the whole veto as it stands (not just the last step), so the site only ever has to keep the latest one:
+
+```json
+{
+  "version": 1,
+  "source": "crossfirebot",
+  "type": "veto",
+  "match_id": "1-0000...",
+  "veto_version": 14,
+  "status": "complete",
+  "paused": false,
+  "match": {
+    "faceit_match_id": "1-0000...",
+    "faceit_url": "https://www.faceit.com/en/cs2/room/1-0000...",
+    "round": "Upper Bracket Semifinal",
+    "team_a": "Alpha",
+    "team_b": "Bravo",
+    "scheduled_at": "2026-12-05T20:00:00.000Z"
+  },
+  "format": "bo3",
+  "best_of": 3,
+  "seeds": { "team_a": 1, "team_b": 4 },
+  "higher_seed": "team_a",
+  "advantage_team": null,
+  "map_pool": ["Ancient", "Anubis", "Dust2", "Inferno", "Mirage", "Nuke", "Train"],
+  "first_action_team": "team_a",
+  "current_turn": null,
+  "steps": [
+    { "number": 1, "team": "team_a", "team_name": "Alpha", "action": "ban", "map": "Ancient", "side_chosen_by": null, "side_chosen": null },
+    { "number": 2, "team": "team_b", "team_name": "Bravo", "action": "ban", "map": "Anubis", "side_chosen_by": null, "side_chosen": null },
+    { "number": 3, "team": "team_a", "team_name": "Alpha", "action": "pick", "map": "Mirage", "side_chosen_by": "team_b", "side_chosen": "CT" },
+    { "number": 4, "team": "team_b", "team_name": "Bravo", "action": "pick", "map": "Nuke", "side_chosen_by": "team_a", "side_chosen": "T" },
+    { "number": 5, "team": "team_a", "team_name": "Alpha", "action": "ban", "map": "Dust2", "side_chosen_by": null, "side_chosen": null },
+    { "number": 6, "team": "team_b", "team_name": "Bravo", "action": "ban", "map": "Train", "side_chosen_by": null, "side_chosen": null }
+  ],
+  "server_bans": [],
+  "server": null,
+  "result": {
+    "maps": [
+      { "order": 1, "map": "Mirage", "picked_by": "team_a", "decider": false, "starting_sides": { "team_b": "CT", "team_a": "T" } },
+      { "order": 2, "map": "Nuke", "picked_by": "team_b", "decider": false, "starting_sides": { "team_a": "T", "team_b": "CT" } },
+      { "order": 3, "map": "Inferno", "picked_by": null, "decider": true, "starting_sides": null }
+    ],
+    "awarded_map": null,
+    "starting_score": "0-0"
+  },
+  "started_at": "2026-12-05T19:40:00.000Z",
+  "completed_at": "2026-12-05T19:52:31.000Z",
+  "sent_at": "2026-12-05T19:52:31.500Z"
+}
+```
+
+- **Keep one veto per `match_id`, and only take a payload whose `veto_version` is higher than the one you have.** Each veto's updates are sent in order, but the catch-up at startup and the retries can send one the site already has.
+- `status`: `in_progress` (live), `complete`, `reset` (staff threw it away; a new veto for the same match follows straight away, with `steps` empty again) or `canceled` (no veto for this match: hide it; also sent for a veto left unfinished 12 hours after its match). A veto is only sent once it has started. An undo can take a `complete` veto back to `in_progress`.
+- `current_turn` is set while `in_progress`: `{ team, team_name, action, map, deadline_at, timed_out }`. `action` is `first` (the higher seed chooses who acts first), `ban`, `pick`, `side` (choose a starting side on `map`) or `server` (ban a server location). `deadline_at` is when the turn's time runs out (null while paused). `timed_out` means the time ran out and staff are deciding.
+- `steps` are the map bans and picks so far, in order. A pick gets `side_chosen_by` and `side_chosen` (the side that team starts on, `CT` or `T`) once it is chosen.
+- `result` is only set once `complete`: the maps in play order. A decider has no starting sides (knife round). Grand Final (`format: bo5_advantage`, `best_of: 5`): four picked maps, `awarded_map` is the left-over map given to `advantage_team` and not played, and `starting_score` is like `"1-0 Alpha"`.
+- `team` fields are `team_a` or `team_b` (the order of `match.team_a` / `match.team_b`); `team_name` is there too so the site doesn't need to look it up.
+- Vetoes that never started are not sent. Nothing about Discord users is sent.
+- Reply `2xx`. `5xx`, `429` and timeouts are tried again (`WEBSITE_MAX_ATTEMPTS`, then once a minute); any other `4xx` is logged and not tried again (the next change to the veto is sent as usual).
 ## Playoff bracket picks (`/picks`)
 
 The brackets and their scores live on the website (`/picks`, `/picks/leaderboard`). The bot stores no picks; it reads the site's public API (`GET /api/picks/<PICKS_EVENT_ID>` and `/all`, no key) and posts in the Picks channel (`PICKS_CHANNEL_ID`, default `1571928258319097958`):
@@ -642,9 +717,9 @@ The brackets and their scores live on the website (`/picks`, `/picks/leaderboard
 - **`/picks`** (anyone, only they see the reply): the link, the lock time in ET and how many brackets are in. After the lock: the leaderboard link and the top 3.
 - **Lock reminders** 24 hours, 3 hours and 30 minutes before the lock, with the current count. The lock time is read from the site at startup, every 10 minutes and again before each post, so it follows the site if the lock moves. A reminder the bot was down for is skipped (grace: 60, 30 and 10 minutes).
 - **"Picks are locked"** once, when the site reports the lock, with the final count.
-- **Info and leaderboard**: two plain messages kept in the channel and pinned (the bot needs Manage Messages). The info message explains the picks and has the full scoring table. The leaderboard message has the top 10 in the site's order (each name opens that bracket), ▲n / ▼n for names that moved since the last update, and the link to view every bracket. After the lock the bot checks the leaderboard after every finished playoff game: it asks FACEIT every 2 minutes how many playoff games are finished, and when that goes up it checks the site every minute until the new result is scored there (20 minutes at most), then edits the leaderboard. A check every 30 minutes is kept as a safety net; if FACEIT can't be read the site is checked every 10 minutes. Nothing here pings anyone. If either message is deleted, or the channel changes, it is posted again. When first place changes hands the bot adds a one-line note (no ping). When the bracket is over it posts the final top 10 with each person's champion pick and a count of champion picks per team.
+- **Info and leaderboard**: two plain messages kept in the channel and pinned (the bot needs Manage Messages). The info message explains the picks and has the full scoring table. The leaderboard message has the top 10 in the site's order (each name opens that bracket), ▲n / ▼n for names that moved since the last update, and the link to view every bracket. After the lock the bot checks the leaderboard after every finished playoff game: it asks FACEIT every 2 minutes how many playoff games are finished, and when that goes up it checks the site every minute until the new result is scored there (20 minutes at most), then edits the leaderboard. A check every 30 minutes is kept as a safety net; if FACEIT can't be read the site is checked every 10 minutes. Nothing here pings anyone. If either message is deleted, or the channel changes, it is posted again. When first place changes hands the bot adds a one-line note (no ping). When the champion is crowned (the grand final is played) it posts "🏆 <team> are your <season> champions" with how many brackets called it, then the final top 10 with each person's champion pick and a count of champion picks per team.
 
-What was already posted is kept in the bot's data file, so a restart doesn't post anything twice. The bracket counts as over when every pick of the fullest bracket is decided; set `PICKS_TOTAL_MATCHES` to use a fixed number instead. `PICKS_ENABLED=false` turns the scheduled posts off.
+What was already posted is kept in the bot's data file, so a restart doesn't post anything twice. The bracket counts as over only when the champion is crowned, so the champion pick's points are in: no bracket may have a pick still waiting on a match, and a full bracket whose champion is still in must have every pick decided (its grand final pick only settles when the final is played). The site counts a pick on an eliminated team as decided early, so one bracket being fully decided means nothing by itself. If nobody picked the winner, FACEIT's count of finished playoff games must reach the number of matches. A full bracket's pick count is the number of matches; set `PICKS_TOTAL_MATCHES` to use a fixed number instead. On start, if a final post was saved but the site still has picks open, the bot carries on updating the leaderboard. `PICKS_ENABLED=false` turns the scheduled posts off.
 
 ## Important FACEIT Note
 

@@ -88,3 +88,4 @@ export function gladiatorStatus(games = [], { nowMs = Date.now(), countFromMs = 
 export function gladiatorIds(games, options) {
   return new Set([...gladiatorStatus(games, options)].filter(([, entry]) => entry.holds).map(([id]) => id));
 }
+

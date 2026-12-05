@@ -72,7 +72,6 @@ test('a community IP on a main stream match is labelled as the casters\' only an
   ].join('\n'));
   assert.doesNotMatch(text, /MAIN STREAM|Crew:/);
 });
-
 test('parseSendIpCommand reads main / community after the link and keeps the rest as typed', () => {
   const link = 'https://www.faceit.com/en/cs2/room/1-abc';
   assert.deepEqual(parseSendIpCommand(`!sendip ${link} 1.2.3.4:27020`), { faceitUrl: link, target: null, deliveryText: '1.2.3.4:27020' });

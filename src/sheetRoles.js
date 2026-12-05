@@ -236,23 +236,6 @@ export async function syncRolesFromSheet(guild, config, options = {}, onProgress
   };
 }
 
-export async function inspectSheetRoster(config) {
-  if (!config.googleSheetCsvUrl) throw new Error('GOOGLE_SHEET_CSV_URL is not configured');
-  const rows = await fetchCsvRows(config.googleSheetCsvUrl);
-  return rows.map((row) => {
-    const teamName = getColumn(row, ['team_name', 'team name', 'team']);
-    const faceitTeamId = extractFaceitTeamId(row);
-    const assignments = getTeamAssignments(row);
-    return {
-      teamName,
-      faceitTeamId,
-      identity: faceitTeamId || `name:${normalizeTeamKey(teamName)}`,
-      players: assignments.map((entry) => entry.discordName),
-      captains: assignments.filter((entry) => entry.isCaptain).map((entry) => entry.discordName)
-    };
-  }).filter((entry) => entry.teamName);
-}
-
 export function getTeamMappingScope(config, guildId) {
   const seasonId = config.teamMappingSeasonId || config.faceitSources?.[0]?.id || 'default';
   return `${guildId}:${seasonId}`;

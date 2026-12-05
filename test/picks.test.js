@@ -13,6 +13,8 @@ const {
   bracketComplete,
   bracketsInText,
   championTally,
+  championsEmbed,
+  crownedChampion,
   createPicks,
   createPicksApi,
   decidedTotal,
@@ -86,7 +88,35 @@ test('standings keep the leaderboard order; decided total and completion', () =>
   assert.equal(bracketComplete([entry('A', 90, 40, 62)]), true);
   assert.equal(bracketComplete([entry('A', 90, 40, 62)], 63), false, 'PICKS_TOTAL_MATCHES wins');
   assert.equal(bracketComplete([]), false);
+  // Season 7: one bracket's teams were all out, so the site had all 62 of its picks decided
+  // while the others still had picks open. The event is not over.
+  assert.equal(bracketComplete([entry('Live', 140, 50, 61), entry('Vision', 78, 28, 62), entry('Short', 10, 4, 4, null, 4)]), false);
+  assert.equal(bracketComplete([entry('Live', 140, 50, 62), entry('Vision', 78, 28, 62), entry('Short', 10, 4, 4, null, 4)]), true, 'partial brackets only need their own picks');
+  // Only the crowned champion ends it: every score settled but every champion pick out means
+  // nobody backed the winner, so the grand final may still be unplayed; FACEIT's count decides.
+  const out = (e) => ({ ...e, championOut: true });
+  const settled = [out(entry('Live', 140, 50, 62)), out(entry('Vision', 78, 28, 62))];
+  assert.equal(bracketComplete(settled), false);
+  assert.equal(bracketComplete(settled, 0, 61), false, 'the final is not played yet');
+  assert.equal(bracketComplete(settled, 0, 62), true, 'FACEIT says every match is played');
+  assert.equal(bracketComplete([entry('Live', 140, 50, 61), out(entry('Vision', 78, 28, 62))], 0, 62), false, 'never while a pick is open');
   assert.deepEqual(championTally(entries), [{ team: 'EMPIRE', count: 1 }, { team: 'Axial', count: 1 }]);
+});
+
+test('the final post names the champion and how many brackets called it', () => {
+  const out = (e) => ({ ...e, championOut: true });
+  const entries = [out(entry('Top', 150, 50, 62, 'Marsborne')), out(entry('Mid', 140, 49, 62, 'Without a Roof')), out(entry('Low', 90, 30, 62, 'Without a Roof')), out(entry('Short', 10, 4, 4, null, 4))];
+  assert.equal(crownedChampion(entries), 'Without a Roof');
+  const embed = championsEmbed({ entries, links, eventName: 'Season 7 Playoffs' }).toJSON();
+  assert.equal(embed.title, '🏆 Without a Roof are your Season 7 champions');
+  assert.ok(embed.description.startsWith('**2 of 4 brackets** called it.\n\nFinal top 10 '));
+  assert.match(embed.description, /^\*\*1\.\*\* Top · .*🏆 Marsborne$/m);
+  assert.equal(crownedChampion([entry('Mid', 140, 49, 61, 'Without a Roof')]), null, 'not before the final is played');
+
+  // Nobody picked the winner (FACEIT ended it): no name, the plain title.
+  const nobody = championsEmbed({ entries: [out(entry('Top', 150, 50, 62, 'Marsborne'))], links, eventName: 'Season 7 Playoffs' }).toJSON();
+  assert.equal(nobody.title, '🏆 Season 7 Playoffs bracket picks: final standings');
+  assert.ok(nobody.description.startsWith('The bracket is complete. Final top 10 '));
 });
 
 test('/picks text before and after the lock', () => {
@@ -293,17 +323,20 @@ test('reminders, the locked post, the two kept messages, the leader note and the
   assert.match(edits[1].content, /\*\*80 pts\*\*/);
   assert.doesNotMatch(edits[1].content, /[▲▼]/, 'nobody moved this time');
   assert.equal(sent.length, 9);
-  assert.match(sent[8].title, /final standings/);
+  assert.equal(sent[8].title, '🏆 EMPIRE are your Season 7 champions');
+  assert.ok(sent[8].description.startsWith('**1 of 2 brackets** called it.'));
   assert.match(sent[8].description, /🏆 EMPIRE/);
   assert.equal(sent[8].fields[0].value, 'EMPIRE: 1\nAxial: 1');
 
   const calls = site.calls.length;
   clock.ms += 30 * MIN;
   await picks.tick();
+  assert.equal(site.calls.length, calls, 'after the final post the site is left alone');
   picks = make();
   await picks.tick();
+  await picks.tick();
   assert.equal(sent.length, 9);
-  assert.equal(site.calls.length, calls, 'after the final post the site is left alone');
+  assert.equal(site.calls.length, calls + 1, 'a restart checks once that the bracket really is over');
 
   const state = await store.getPicksState('crossfire-season-7');
   assert.deepEqual(Object.keys(state.reminders).sort(), ['24h', '30m', '3h']);
@@ -314,6 +347,28 @@ test('reminders, the locked post, the two kept messages, the leader note and the
   assert.ok(state.finalPostedAt);
 });
 
+test('a final post made too early is undone on restart and the leaderboard carries on', async () => {
+  const eventId = 'early-final';
+  const site = fakeSite();
+  site.info.locked = true;
+  site.entries = [entry('Live', 140, 50, 61), { ...entry('Vision', 78, 28, 62, 'NZ Gaming'), championOut: true }];
+  const clock = { ms: LOCK_MS + 10 * 24 * HOUR };
+  const { sent, make } = fakeBot(site, clock, { eventId });
+  await store.savePicksState(eventId, { lockedPostedAt: 'skipped', finalPostedAt: new Date(clock.ms - HOUR).toISOString(), decidedTotal: 100 });
+
+  const picks = make();
+  await picks.tick();
+  assert.equal((await store.getPicksState(eventId)).finalPostedAt, null);
+  assert.ok(sent.some((message) => /leaderboard: top 2/.test(message.content)), 'the leaderboard is updated again');
+  assert.ok(!sent.some((message) => /champions|final standings/.test(message.title || '')), 'no final post yet');
+
+  // The grand final is played and Live's champion won: now it is over.
+  site.entries = [entry('Live', 150, 51, 62), { ...entry('Vision', 78, 28, 62, 'NZ Gaming'), championOut: true }];
+  clock.ms += 11 * MIN;
+  await picks.tick();
+  assert.deepEqual(sent.filter((message) => /champions|final standings/.test(message.title || '')).map((message) => message.title), ['🏆 EMPIRE are your Season 7 champions']);
+  assert.ok((await store.getPicksState(eventId)).finalPostedAt);
+});
 test('/picks replies only to the person asking', async () => {
   const site = fakeSite();
   const { make } = fakeBot(site, { ms: LOCK_MS - HOUR });
