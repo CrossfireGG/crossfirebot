@@ -448,6 +448,7 @@ The bot reads the **PROD SCHEDULE** and **Admin Schedule** tabs of the "CF Game 
 - **Day colours** are matched to the legend on the tab itself (Can Work = free, Could Work = maybe, Cant Work = busy, Free for partial a day = use the text), so a colour change in the legend just works; slightly different shades still match. With no legend, any green is free, yellow maybe, red busy.
 - **Day text** refines it: `8:00PM START` (latest start), `After 7 EST`, `8-10pm`, `7-8 EST//After 9:30EST`, `9pm-12am`. Busy words (`Team Prac`, `LAN`, `busy`) with times mean busy then; without times, busy all day. CST/MST/PST are converted. A blank, uncoloured cell is "not filled in".
 - **Roles** come from the name cell's colour and the role legend (PRODUCER ONLY, PLAY BY PLAY / COLOR = caster, OBSERVER ONLY, Match Admin, SMM Admin = social, Match & SMM Admin). No role colour = any production role on PROD SCHEDULE, Admin on an admin tab.
+- **Role overrides:** a name cell has one colour, so someone who does two roles (an Observer who also produces) gets the second with `/cf crewrole name:<name> add:Producer`. `remove:` takes an added role back, or hides one the sheet gives. Overrides stay when the sheet's colours change; `/cf crewrole` with no name lists them.
 - **Discord accounts:** names are matched to members by username, display name or nickname. `/cf crewlink` lists anyone it couldn't match and links them by hand.
 - A match is assumed to run `CREW_MATCH_LENGTH_MINUTES` (default 180), so "free 8-10pm" is only partly free for a 9:30 match. Someone already on another main stream crew within that time counts as busy.
 
@@ -460,7 +461,7 @@ What it drives:
 - **Availability changed after booking:** if a booked crew member's day turns busy on the sheet, staff get an alert (once per change) with replacements. They stay on the crew until staff change it.
 - **Sunday reminder** at `CREW_REMINDER_TIME` (default 18:00 ET): everyone who hasn't filled in any day of next week gets a DM with the sheet link (`AVAILABILITY_SHEET_URL`). If next week isn't on a tab yet, nobody on that tab is nagged and the summary says so.
 
-Alerts go to `CREW_ALERTS_CHANNEL_ID`, pinging whoever set the crew; without it they are DMed to that person. `CREW_AVAILABILITY=off` turns all of this off. Audit events: `main_stream_crew_dropped`, `main_stream_crew_availability_changed`, `crew_availability_reminders_sent`, `crew_name_linked`.
+Alerts go to `CREW_ALERTS_CHANNEL_ID`, pinging whoever set the crew; without it they are DMed to that person. `CREW_AVAILABILITY=off` turns all of this off. Audit events: `main_stream_crew_dropped`, `main_stream_crew_availability_changed`, `crew_availability_reminders_sent`, `crew_name_linked`, `crew_role_changed`.
 
 **Google Sheet.** `/cf mainstream` adds the picked stream's Twitch link to the match's `STREAM` cell (picking a different stream in the dropdown swaps it). The bot also tells the sheet how to colour the match row (columns A–N): cornflower blue for a CROSSFIRE main stream game, orange for a community cast, and the colour is cleared when the last caster drops off. Main stream wins when a match has both. Row colours need the updated `docs/schedule-log-apps-script.gs` deployed (Deploy > Manage deployments > Edit > New version); an older script still adds the links but leaves the colours alone.
 
@@ -491,6 +492,7 @@ Staff management (admins and the stream staff role):
 | `/cf crewimport` | Reads this season's Schedule channel crew posts (the bot's and hand-made ones: `Casters: @A & @B / Prod: @C / Obs: @D …` with the FACEIT link) so crews from before the bot kept them count in `/cf crewstats`. Shows a preview first; nothing is saved until **Import**, and nobody is pinged. Safe to run again. |
 | `/cf whosfree when:<time or link>` | Who on the production/admin crew is free then, by role, from the staff schedule sheet. |
 | `/cf crewlink [name:] [user:]` | Lists staff schedule names not matched to Discord; with `name:` and `user:` links one by hand. |
+| `/cf crewrole [name:] [add:] [remove:]` | Gives someone a crew role their staff schedule colour doesn't (e.g. `name:Explodingh add:Producer`), or takes one away. `name:` alone shows their roles; no options lists every override. |
 
 The retired `!cancelreq` and `!resendip` reply with a pointer to their replacements. Embeds use Discord timestamps so each viewer sees the match time in their own time zone.
 

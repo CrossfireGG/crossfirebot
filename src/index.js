@@ -302,8 +302,11 @@ import {
   CREW_FIELD_ROLES,
   CREW_ROLES,
   CREW_ROLE_LABELS,
+  CREW_ROLE_NAMES,
   addDaysToKey,
+  applyRoleOverride,
   availabilityAt,
+  changeRoleOverride,
   dayAvailability,
   easternParts,
   mondayOf,
@@ -615,6 +618,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       const cfSubcommand = interaction.commandName === 'cf' ? interaction.options.getSubcommand(false) : null;
       if (cfSubcommand === 'mainstream') await handleMainStreamAutocomplete(interaction);
       else if (cfSubcommand === 'crewlink') await handleCrewLinkAutocomplete(interaction);
+      else if (cfSubcommand === 'crewrole') await handleCrewRoleAutocomplete(interaction);
       else if (cfSubcommand === 'crewstats') await handleSeasonAutocomplete(interaction);
       else if (interaction.commandName === 'cf') await handleSeasonAutocomplete(interaction);
       return;
@@ -713,7 +717,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       const streamStaffCommand = interaction.commandName === 'cf'
-        && ['streams', 'forms', 'upcoming', 'mainstream', 'whosfree', 'crewlink', 'crewstats', 'crewimport', 'prep'].includes(interaction.options.getSubcommand(false));
+        && ['streams', 'forms', 'upcoming', 'mainstream', 'whosfree', 'crewlink', 'crewrole', 'crewstats', 'crewimport', 'prep'].includes(interaction.options.getSubcommand(false));
       const prodCommand = interaction.commandName === 'cf' && interaction.options.getSubcommand(false) === 'prep' && hasProdRole(interaction.member);
       const allowed = prodCommand || (streamStaffCommand ? canManageStreamRequests(interaction.member) : canUseBotAdminCommand(interaction.member));
       if (!allowed) {
@@ -982,6 +986,10 @@ async function handleAdminCommand(interaction) {
     }
     if (subcommand === 'crewlink') {
       await handleCrewLinkCommand(interaction);
+      return;
+    }
+    if (subcommand === 'crewrole') {
+      await handleCrewRoleCommand(interaction);
       return;
     }
     if (subcommand === 'crewstats') {
@@ -10217,11 +10225,14 @@ let crewAvailabilitySyncing = null;
 const CREW_NAME_RETRY_MS = 6 * 60 * 60 * 1000;
 const CREW_STATE_WORDS = { free: 'Free', partial: 'Partly free', maybe: 'Maybe', unknown: 'Not filled in', busy: 'Busy' };
 
+// Everyone on the staff schedule with their Discord ID and their roles after `/cf crewrole`.
 function crewPeopleWithIds(stored) {
   const links = stored?.links || {};
   const resolved = stored?.resolved || {};
+  const overrides = stored?.roleOverrides || {};
   return (stored?.data?.people || []).map((person) => ({
     ...person,
+    roles: applyRoleOverride(person.roles, overrides[person.key]),
     userId: links[person.key] || resolved[person.key]?.id || null
   }));
 }
@@ -10767,6 +10778,88 @@ async function handleCrewLinkAutocomplete(interaction) {
     .sort((a, b) => Number(Boolean(a.userId)) - Number(Boolean(b.userId)) || a.name.localeCompare(b.name))
     .slice(0, 25)
     .map((person) => ({ name: `${person.name}${person.userId ? '' : ' (not linked)'}`.slice(0, 100), value: person.name.slice(0, 100) })))
+    .catch(() => null);
+}
+
+// "Observer, Producer (added)", plus any sheet roles hidden by `/cf crewrole`.
+function crewRoleSummary(sheetRoles, override) {
+  const fromSheet = sheetRoles || [];
+  const roles = applyRoleOverride(fromSheet, override);
+  const list = roles.map((role) => `${CREW_ROLE_NAMES[role]}${fromSheet.includes(role) ? '' : ' (added)'}`).join(', ') || 'no roles';
+  const hidden = (override?.remove || []).filter((role) => fromSheet.includes(role));
+  return `${list}${hidden.length ? `; hidden from the sheet: ${hidden.map((role) => CREW_ROLE_NAMES[role]).join(', ')}` : ''}`;
+}
+
+// `/cf crewrole`: give someone on the staff schedule a crew role their name colour doesn't (an
+// Observer who also produces), or take one away. With no name, lists every override.
+async function handleCrewRoleCommand(interaction) {
+  await interaction.deferReply({ ephemeral: true });
+  const name = interaction.options.getString('name')?.trim() || null;
+  const add = interaction.options.getString('add');
+  const remove = interaction.options.getString('remove');
+  const stored = await getCrewAvailability();
+  const sheetPeople = stored.data?.people || [];
+  if (!name) {
+    const overrides = Object.entries(stored.roleOverrides || {});
+    await interaction.editReply(overrides.length
+      ? [
+        '**Crew role overrides** (on top of the staff schedule colours):',
+        ...overrides.map(([key, override]) => {
+          const person = sheetPeople.find((entry) => entry.key === key);
+          return `• **${person?.name || override.name || key}**: ${crewRoleSummary(person?.roles, override)}${person ? '' : ' (not on the staff schedule right now)'}`;
+        })
+      ].join('\n').slice(0, 2000)
+      : 'No crew role overrides: everyone has the roles their name colour on the staff schedule gives. Add one with `/cf crewrole name:<name> add:<role>`.');
+    return;
+  }
+  const key = normalizeCrewName(name);
+  const person = sheetPeople.find((entry) => entry.key === key);
+  const displayName = person?.name || name;
+  const sheetRoles = person?.roles || [];
+  const before = stored.roleOverrides?.[key] || null;
+  const notOnSheet = person ? null : '⚠️ That name is not on the staff schedule right now; check the spelling.';
+  if (!add && !remove) {
+    await interaction.editReply([
+      `**${displayName}**: ${crewRoleSummary(sheetRoles, before)}.`,
+      'Give `add:` or `remove:` to change it.',
+      notOnSheet
+    ].filter(Boolean).join('\n'));
+    return;
+  }
+  if (add && add === remove) {
+    await interaction.editReply('`add:` and `remove:` are the same role, so nothing was changed.');
+    return;
+  }
+  const after = changeRoleOverride(before, sheetRoles, { add, remove });
+  await updateCrewAvailability((state) => {
+    const overrides = { ...(state.roleOverrides || {}) };
+    if (after) overrides[key] = { ...after, name: displayName };
+    else delete overrides[key];
+    state.roleOverrides = overrides;
+  });
+  await appendAuditLog({ type: 'crew_role_changed', actorId: interaction.user.id, name: displayName, add, remove }).catch(() => null);
+  const hadBefore = applyRoleOverride(sheetRoles, before);
+  const linked = crewPeopleWithIds(stored).find((entry) => entry.key === key)?.userId;
+  await interaction.editReply([
+    add ? `➕ ${CREW_ROLE_NAMES[add]}${hadBefore.includes(add) ? ' (already had it)' : ''}` : null,
+    remove ? `➖ ${CREW_ROLE_NAMES[remove]}${hadBefore.includes(remove) ? '' : " (didn't have it)"}` : null,
+    `**${displayName}** now: ${crewRoleSummary(sheetRoles, after)}.`,
+    add ? `They show up for ${CREW_ROLE_NAMES[add]} in the \`/cf mainstream\` suggestions, the crew form and \`/cf whosfree\`.` : null,
+    notOnSheet,
+    person && !linked ? `⚠️ Not linked to Discord yet, so they can't be picked: \`/cf crewlink name:${displayName} user:@them\`.` : null
+  ].filter(Boolean).join('\n'));
+}
+
+async function handleCrewRoleAutocomplete(interaction) {
+  const query = normalizeCrewName(interaction.options.getFocused());
+  await interaction.respond(crewPeopleWithIds(await getCrewAvailability())
+    .filter((person) => !query || person.key.includes(query))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .slice(0, 25)
+    .map((person) => ({
+      name: `${person.name} · ${person.roles.map((role) => CREW_ROLE_NAMES[role]).join(', ') || 'no roles'}`.slice(0, 100),
+      value: person.name.slice(0, 100)
+    })))
     .catch(() => null);
 }
 

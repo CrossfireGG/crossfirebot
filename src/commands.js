@@ -17,6 +17,15 @@ const roundChoices = [
   { name: 'Grand Final (BO5)', value: 'grand-final' }
 ];
 
+// Values are the staff schedule roles in src/availability.js (CREW_ROLES).
+const CREW_ROLE_CHOICES = [
+  { name: 'Caster', value: 'caster' },
+  { name: 'Producer', value: 'producer' },
+  { name: 'Observer', value: 'observer' },
+  { name: 'Admin', value: 'admin' },
+  { name: 'Social Media', value: 'social' }
+];
+
 export const commands = [
   new SlashCommandBuilder()
     .setName('cf')
@@ -276,6 +285,14 @@ export const commands = [
         .setDescription('Link a staff schedule name to a Discord account, or list names the bot could not match')
         .addStringOption((option) => option.setName('name').setDescription('Name as written on the staff schedule').setRequired(false).setAutocomplete(true))
         .addUserOption((option) => option.setName('user').setDescription('Their Discord account').setRequired(false))
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('crewrole')
+        .setDescription('Give someone a crew role their staff schedule colour doesn\'t (e.g. an Observer who also produces)')
+        .addStringOption((option) => option.setName('name').setDescription('Name as written on the staff schedule (empty = list every override)').setRequired(false).setAutocomplete(true))
+        .addStringOption((option) => option.setName('add').setDescription('Role they can also do').setRequired(false).addChoices(...CREW_ROLE_CHOICES))
+        .addStringOption((option) => option.setName('remove').setDescription('Role to take away (an added one, or one the sheet gives)').setRequired(false).addChoices(...CREW_ROLE_CHOICES))
     )
     .addSubcommand((subcommand) =>
       subcommand

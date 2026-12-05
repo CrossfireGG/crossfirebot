@@ -8,6 +8,8 @@ import {
   parseAvailability,
   availabilityAt,
   rankCrewForRole,
+  applyRoleOverride,
+  changeRoleOverride,
   peopleMissingWeek,
   parseHeaderDate,
   sheetSlotFor,
@@ -130,6 +132,31 @@ test('a PROD SCHEDULE tab is read with its legend, roles and week blocks', () =>
   const missing = peopleMissingWeek(parsed, '2026-11-16');
   assert.deepEqual(missing.people.map((person) => person.name).sort(), ['Floofys', 'Protoanz', 'Zeph']);
   assert.deepEqual(peopleMissingWeek(parsed, '2026-11-23').missingTabs, ['PROD SCHEDULE'], 'a week not on the sheet yet is reported, not nagged');
+});
+
+test('staff role overrides add roles on top of the sheet colour and can take them back', () => {
+  // An Observer Only name who also produces.
+  let override = changeRoleOverride(null, ['observer'], { add: 'producer' });
+  assert.deepEqual(override, { add: ['producer'], remove: [] });
+  assert.deepEqual(applyRoleOverride(['observer'], override), ['producer', 'observer']);
+  assert.deepEqual(applyRoleOverride(['producer'], override), ['producer'], 'kept when the sheet colour changes');
+
+  const people = [
+    { key: 'explodingh', name: 'Explodingh', roles: applyRoleOverride(['observer'], override), days: { '2026-11-12': { s: 'free' } } },
+    { key: 'protoanz', name: 'Protoanz', roles: ['producer'], days: { '2026-11-12': { s: 'free' } } }
+  ];
+  assert.deepEqual(rankCrewForRole(people, 'producer', THURS_930, 180).map((entry) => entry.person.name), ['Explodingh', 'Protoanz']);
+
+  // Removing an added role clears the override instead of blocking the role for good.
+  assert.equal(changeRoleOverride(override, ['observer'], { remove: 'producer' }), null);
+  // Removing a role the sheet gives hides it; adding it back undoes that.
+  override = changeRoleOverride(null, ['caster', 'producer', 'observer'], { remove: 'caster' });
+  assert.deepEqual(override, { add: [], remove: ['caster'] });
+  assert.deepEqual(applyRoleOverride(['caster', 'producer', 'observer'], override), ['producer', 'observer']);
+  assert.equal(changeRoleOverride(override, ['caster', 'producer', 'observer'], { add: 'caster' })?.remove.length, 0);
+  // Removing a role nobody gives changes nothing.
+  assert.equal(changeRoleOverride(null, ['observer'], { remove: 'admin' }), null);
+  assert.deepEqual(applyRoleOverride(['observer'], null), ['observer']);
 });
 
 test('header dates and week helpers', () => {

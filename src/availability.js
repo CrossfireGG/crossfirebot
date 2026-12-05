@@ -33,6 +33,41 @@ export const CREW_FIELD_ROLES = {
   admin: 'admin',
   social: 'social'
 };
+export const CREW_ROLE_NAMES = {
+  caster: 'Caster',
+  producer: 'Producer',
+  observer: 'Observer',
+  admin: 'Admin',
+  social: 'Social Media'
+};
+
+// Staff role overrides on top of the sheet's name colours (`/cf crewrole`), for someone the
+// sheet shows as one role who also does another, e.g. an Observer who also produces.
+// An override is { add: ['producer'], remove: ['caster'] }; it stays when the sheet changes.
+export function applyRoleOverride(sheetRoles = [], override = null) {
+  const roles = new Set([...(sheetRoles || []), ...(override?.add || [])]);
+  for (const role of override?.remove || []) roles.delete(role);
+  return CREW_ROLES.filter((role) => roles.has(role));
+}
+
+// `add` gives a role whatever the sheet says. `remove` takes back an added role and hides one
+// the sheet gives (a role the sheet doesn't give isn't stored, so a later sheet change still
+// counts). Returns the new override, or null when nothing is overridden any more.
+export function changeRoleOverride(override, sheetRoles = [], { add = null, remove = null } = {}) {
+  const added = new Set(override?.add || []);
+  const removed = new Set(override?.remove || []);
+  if (add) {
+    removed.delete(add);
+    added.add(add);
+  }
+  if (remove) {
+    added.delete(remove);
+    if ((sheetRoles || []).includes(remove)) removed.add(remove);
+    else removed.delete(remove);
+  }
+  const next = { add: CREW_ROLES.filter((role) => added.has(role)), remove: CREW_ROLES.filter((role) => removed.has(role)) };
+  return next.add.length || next.remove.length ? next : null;
+}
 
 const DAY_MINUTES = 24 * 60;
 // "All day" runs until 4 AM the next morning, so a late match still counts.
