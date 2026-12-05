@@ -899,10 +899,6 @@ export async function getTicket(id) {
   return (await snapshot()).tickets?.[id] || null;
 }
 
-export async function getTicketByChannel(channelId) {
-  return Object.values((await snapshot()).tickets || {}).find((ticket) => ticket.channelId === channelId) || null;
-}
-
 export async function listTickets({ status = null } = {}) {
   return Object.values((await snapshot()).tickets || {}).filter((ticket) => !status || ticket.status === status);
 }
@@ -931,11 +927,6 @@ export async function saveRosterChange(id, patch) {
 
 export async function getRosterChange(id) {
   return (await snapshot()).rosterChanges?.[id] || null;
-}
-
-// Changes still waiting for "Done on FACEIT" (not undone).
-export async function listOpenRosterChanges() {
-  return Object.values((await snapshot()).rosterChanges || {}).filter((record) => !record.doneAt && !record.undoneAt);
 }
 
 // Crossfire Arena: which Discord account each FACEIT player is ({ [faceitPlayerId]: link }), and

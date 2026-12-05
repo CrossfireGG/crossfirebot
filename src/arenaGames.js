@@ -235,16 +235,6 @@ export function playerRecord(games, playerId, { season = null, ratings = null } 
   return record;
 }
 
-// The seasons a player has games in, newest first.
-export function playerSeasons(games, playerId) {
-  const seasons = new Set();
-  for (const game of games.filter(isFinished)) {
-    if (game.season === null || game.season === undefined) continue;
-    if ((game.teams || []).some((team) => (team.players || []).some((player) => player.id === playerId))) seasons.add(game.season);
-  }
-  return [...seasons].sort((a, b) => b - a);
-}
-
 // The FACEIT player id for a nickname seen in any stored game (case-insensitive), or null.
 export function playerIdByNickname(games, nickname) {
   const wanted = String(nickname || '').trim().toLowerCase();

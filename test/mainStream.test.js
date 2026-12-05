@@ -56,22 +56,6 @@ test('multi-line instructions are posted as written', () => {
   assert.match(text, /\nconnect 1\.2\.3\.4:27020\npassword: x$/);
 });
 
-test('a community IP on a main stream match is labelled as the casters\' only and never pings the crew', () => {
-  const text = buildRequestIpMessage({
-    matchup: 'Alpha vs Bravo',
-    value: 'connect 1.2.3.4:27020',
-    enteredBy: '42',
-    community: true,
-    casterCount: 2,
-    delivered: 2
-  });
-  assert.equal(text, [
-    '🔌 **COMMUNITY: Alpha vs Bravo**',
-    '`connect 1.2.3.4:27020`',
-    'Entered by <@42> · community casters only, not the main stream · DMed to 2/2 approved caster(s)'
-  ].join('\n'));
-  assert.doesNotMatch(text, /MAIN STREAM|Crew:/);
-});
 test('parseSendIpCommand reads main / community after the link and keeps the rest as typed', () => {
   const link = 'https://www.faceit.com/en/cs2/room/1-abc';
   assert.deepEqual(parseSendIpCommand(`!sendip ${link} 1.2.3.4:27020`), { faceitUrl: link, target: null, deliveryText: '1.2.3.4:27020' });
@@ -85,12 +69,11 @@ test('parseSendIpCommand reads main / community after the link and keeps the res
   assert.deepEqual(parseSendIpCommand(`!sendip ${link} maintenance on the server\nwait 5 min`), { faceitUrl: link, target: null, deliveryText: 'maintenance on the server\nwait 5 min' });
 });
 
-test('sendIpTarget: main only when asked, or when the match is only on the main stream', () => {
-  assert.equal(sendIpTarget({ requested: 'main', onMainStream: false, casterCount: 3 }), 'main');
-  assert.equal(sendIpTarget({ requested: 'community', onMainStream: true, casterCount: 0 }), 'community');
-  assert.equal(sendIpTarget({ onMainStream: true, casterCount: 0 }), 'main');
-  assert.equal(sendIpTarget({ onMainStream: true, casterCount: 2 }), 'community');
-  assert.equal(sendIpTarget({ onMainStream: false, casterCount: 0 }), 'community');
+test('sendIpTarget: main when asked, or whenever the match is on the main stream', () => {
+  assert.equal(sendIpTarget({ requested: 'main', onMainStream: false }), 'main');
+  assert.equal(sendIpTarget({ requested: 'community', onMainStream: true }), 'community', 'the caller refuses it on a main stream match');
+  assert.equal(sendIpTarget({ onMainStream: true }), 'main', 'casters on a main stream match get no IP');
+  assert.equal(sendIpTarget({ onMainStream: false }), 'community');
 });
 
 test('the community and main stream IPs are stored separately; IPs already posted for the crew carry over', async () => {

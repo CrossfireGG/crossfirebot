@@ -34,7 +34,6 @@ import {
   undoVeto,
   VETO_ABANDONED_HOURS,
   vetoAbandoned,
-
   vetoActionLines,
   vetoCanUndo,
   vetoFinalLines,
@@ -791,8 +790,6 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
     // happens in their match room, and the veto starts VETO_START_MINUTES (20) before match time.
     const noticeMs = config.vetoNoticeMinutes * 60 * 1000;
     const startLeadMs = config.vetoStartMinutes * 60 * 1000;
-
-
     for (const schedule of schedules) {
       if (!schedule.adminApproved) continue;
       const startMs = Date.parse(schedule.scheduledAtIso || schedule.scheduledAt);

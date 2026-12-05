@@ -117,7 +117,6 @@ export function crownedChampion(entries = [], totalMatches = 0) {
   const needed = picksNeeded(entries, totalMatches);
   if (!(needed > 0) || picksStillOpen(entries, totalMatches)) return null;
   return entries.find((entry) => entry?.champion && !entry.championOut && decidedCount(entry) >= needed)?.champion || null;
-
 }
 
 function showName(name) {

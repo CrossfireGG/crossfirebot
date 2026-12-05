@@ -26,7 +26,6 @@ const {
   matchCard,
   playerIdByNickname,
   playerRecord,
-  playerSeasons,
   queueText,
   recapText,
   seasonAt,
@@ -142,7 +141,6 @@ test('a player record: all time, one season, streaks, the last games and their r
   assert.deepEqual(all.last.map((game) => `${game.won ? 'W' : 'L'} ${game.score} ${game.map} ${game.change}`), ['W 13-7 Mirage 19', 'W 13-7 Dust2 22', 'L 7-13 Mirage -15', 'W 13-7 Mirage 21', 'W 13-7 Mirage 24'], 'newest first');
   const s7 = playerRecord(games, 'a1', { season: 7 });
   assert.equal(`${s7.won}-${s7.lost}`, '2-1');
-  assert.deepEqual(playerSeasons(games, 'a1'), [8, 7]);
   assert.equal(playerRecord(games, 'nobody').played, 0);
   assert.equal(playerIdByNickname(games, 'a-NICK1'), 'a1');
   assert.equal(playerIdByNickname(games, 'ghost'), null);

@@ -92,7 +92,7 @@ export const SEASON7_PLAYOFF_ROUNDS = Object.freeze([
   { name: 'Lower Bracket - Round 6', startDate: '2026-12-04', endDate: '2026-12-06', defaultDate: '2026-12-05', defaultTime: '20:00' },
   { name: 'Lower Bracket - Round 7', startDate: '2026-12-07', endDate: '2026-12-08', defaultDate: '2026-12-07', defaultTime: '20:00' },
   { name: 'Lower Bracket - Round 8', startDate: '2026-12-09', endDate: '2026-12-10', defaultDate: '2026-12-09', defaultTime: '20:00' },
-  { name: 'Grand Final (BO5)', startDate: '2026-12-11', endDate: '2026-12-13', defaultDate: '2026-12-12', defaultTime: '20:00'
+  { name: 'Grand Final (BO5)', startDate: '2026-12-11', endDate: '2026-12-13', defaultDate: '2026-12-12', defaultTime: '20:00' }
 ]);
 
 // The Nov 22 Thanksgiving-break revision. Each migration only applies while the
@@ -105,11 +105,12 @@ export const SEASON7_PLAYOFF_ROUND_MIGRATIONS = Object.freeze([
   { name: 'Upper Bracket - Round 5', from: { startDate: '2026-12-03', endDate: '2026-12-05', defaultDate: '2026-12-04', defaultTime: '20:00' } },
   { name: 'Lower Bracket - Round 6', from: { startDate: '2026-12-03', endDate: '2026-12-05', defaultDate: '2026-12-04', defaultTime: '20:00' } },
   { name: 'Lower Bracket - Round 7', from: { startDate: '2026-12-06', endDate: '2026-12-08', defaultDate: '2026-12-07', defaultTime: '20:00' } },
-  { name: 'Lower Bracket - Round 8', from: { startDate: '2026-12-09', endDate: '2026-12-11', defaultDate: '2026-12-10', defaultTime: '20:00' }
+  { name: 'Lower Bracket - Round 8', from: { startDate: '2026-12-09', endDate: '2026-12-11', defaultDate: '2026-12-10', defaultTime: '20:00' } }
 ].map((migration) => Object.freeze({
   ...migration,
   from: Object.freeze({ ...migration.from })
 })));
+
 export function normalizeRoundName(value) {
   return String(value || '')
     .toLowerCase()

@@ -140,6 +140,7 @@ export async function postJsonWithRetries({ endpoint, payload, headers = {}, lab
     if (attempt < maxAttempts) await sleep(2 ** attempt * 1000);
   }
   return { ok: false, status: null, body: '', error: lastError };
+}
 
 function extractWebsiteId(body) {
   try {

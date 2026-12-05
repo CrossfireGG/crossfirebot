@@ -210,6 +210,7 @@ test('Thanksgiving schedule migration updates old values once and preserves staf
   assert.equal(second.updated.length, 0);
   assert.deepEqual(second.season.rounds, first.season.rounds);
 });
+
 test('findSeasonRound tries names in order and maps FACEIT playoff names', () => {
   const season = { ...season7, rounds: [...season7.rounds, { name: 'Upper Bracket - Round 1', startDate: '2026-12-01', endDate: '2026-12-03' }] };
   assert.equal(findSeasonRound(season, ['Round 4', 'Group Stage']).name, 'Group Stage');

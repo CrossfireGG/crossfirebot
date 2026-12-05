@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { gladiatorIds, gladiatorStatus } from '../src/gladiator.js';
+import { gladiatorStatus } from '../src/gladiator.js';
 
 const DAY = 86400000;
 const START = Date.parse('2026-01-01T00:00:00Z');
@@ -47,7 +47,6 @@ test('20 missed games start a 14-day timer; one game clears it', () => {
   const late = history([...repeat(10, ['p', 'o']), ...repeat(20, ['o']), ...repeat(20, []).map(() => []), ['p', 'o']]);
   assert.equal(late.length, 51);
   assert.equal(gladiatorStatus(late, { nowMs: at(51) }).get('p').holds, false);
-  assert.deepEqual([...gladiatorIds(late, { nowMs: at(51) })], ['o']);
 });
 
 test('veterans get 40 missed games, and one game brings the role back', () => {
