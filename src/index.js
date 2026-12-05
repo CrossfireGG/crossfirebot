@@ -224,6 +224,7 @@ import {
   buildStreamListView,
   isPostCastFormOverdue,
   selectOpenMatches,
+  mainStreamMatchChoices,
   mainStreamPickerOptions,
   buildOpenMatchesView,
   openMatchesDigestDue,
@@ -1579,7 +1580,7 @@ const COMMAND_HELP_LINES = [
   '`!admin reason here` or `!calladmin reason here` - alert admins with this match room and FACEIT link.',
   '`/request stream` - open the community stream request form (`!request` now points casters here).',
   '`!sendip FACEIT_LINK MESSAGE` - staff immediately DM connection details to approved casters. `!sendip FACEIT_LINK main MESSAGE` sets the main stream\'s own IP instead. Without a message it reposts the IP prompt.',
-  '`/cf mainstream match:<link> stream:<channel> caster1:@ producer:@ …` - staff put a match on the official stream, set its crew, or `remove:True` to take it off. Several links at once are fine; with no `match:` outside a match channel, pick matches from a list.',
+  '`/cf mainstream match:<link> stream:<channel> caster1:@ producer:@ …` - staff put a match on the official stream, set its crew, or `remove:True` to take it off. `match:` suggests upcoming games to pick from; several links at once are fine; leave `match:` out (outside a match channel) to pick several from a list.',
   '',
   '**Public Slash Commands**',
   '`/request stream` - submit a stream request; `/request open` lists every confirmed upcoming match; `/request cancel` cancels your pending request.',
@@ -6482,6 +6483,10 @@ async function handleMainStreamAutocomplete(interaction) {
     return;
   }
   const focusedOption = interaction.options.getFocused(true);
+  if (focusedOption.name === 'match') {
+    await interaction.respond(mainStreamMatchChoices(await loadOpenMatches().catch(() => []), focusedOption.value)).catch(() => null);
+    return;
+  }
   if (focusedOption.name !== 'stream') {
     await interaction.respond(await crewAutocompleteChoices(interaction, focusedOption).catch(() => [])).catch(() => null);
     return;

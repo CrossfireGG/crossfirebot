@@ -1008,23 +1008,46 @@ export function selectOpenMatches({ matches = [], schedules = [], requests = [],
   return open.sort((a, b) => Date.parse(a.startIso) - Date.parse(b.startIso));
 }
 
+// "Fri, Dec 4 · 9:30 PM ET" (Eastern).
+function pickerWhen(startIso) {
+  const date = new Date(startIso);
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, weekday: 'long' }).format(date);
+  const day = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, month: 'short', day: 'numeric' }).format(date);
+  const time = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, hour: 'numeric', minute: '2-digit' }).format(date);
+  return `${SHORT_WEEKDAYS[weekday] || weekday}, ${day} · ${time} ET`;
+}
+
 // The `/cf mainstream` picker (no link given): confirmed upcoming matches that aren't on the main
-// stream yet, soonest first, as select menu options ("Thurs, Dec 4 · 9:30 PM ET · Round").
+// stream yet, soonest first, as select menu options ("Fri, Dec 4 · 9:30 PM ET · Round").
 export function mainStreamPickerOptions(openMatches = [], { limit = 25 } = {}) {
   return (openMatches || [])
     .filter((entry) => entry?.matchId && !entry.mainStream)
     .slice(0, limit)
-    .map((entry) => {
-      const date = new Date(entry.startIso);
-      const weekday = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, weekday: 'long' }).format(date);
-      const day = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, month: 'short', day: 'numeric' }).format(date);
-      const time = new Intl.DateTimeFormat('en-US', { timeZone: SEASON_TIME_ZONE, hour: 'numeric', minute: '2-digit' }).format(date);
-      return {
-        label: String(entry.matchup || entry.matchId).slice(0, 100),
-        description: [`${SHORT_WEEKDAYS[weekday] || weekday}, ${day}`, `${time} ET`, entry.round].filter(Boolean).join(' · ').slice(0, 100),
-        value: entry.matchId
-      };
-    });
+    .map((entry) => ({
+      label: String(entry.matchup || entry.matchId).slice(0, 100),
+      description: [pickerWhen(entry.startIso), entry.round].filter(Boolean).join(' · ').slice(0, 100),
+      value: entry.matchId
+    }));
+}
+
+// Suggestions for `/cf mainstream match:` as it is typed: confirmed upcoming matches, soonest first
+// ("Fri, Dec 4 · 9:30 PM ET · Alpha vs Bravo"), whose value is the FACEIT link. Typing team names
+// narrows the list. Nothing is suggested once a link is being pasted, so Enter sends the link as typed.
+export function mainStreamMatchChoices(openMatches = [], typed = '', { limit = 25 } = {}) {
+  const text = String(typed || '').trim().toLowerCase();
+  if (/https?:|faceit\.com|\/room\/|\b1-[0-9a-f]{8}-/.test(text)) return [];
+  const words = text.split(/\s+/).filter(Boolean);
+  return (openMatches || [])
+    .filter((entry) => entry?.matchId)
+    .filter((entry) => {
+      const haystack = `${entry.matchup || ''} ${entry.round || ''}`.toLowerCase();
+      return words.every((word) => haystack.includes(word));
+    })
+    .slice(0, limit)
+    .map((entry) => ({
+      name: [pickerWhen(entry.startIso), entry.matchup || entry.matchId, entry.mainStream ? '📺 on main stream' : null].filter(Boolean).join(' · ').slice(0, 100),
+      value: `https://www.faceit.com/en/cs2/room/${entry.matchId}`
+    }));
 }
 
 // The daily open matches post is due once per Eastern date, from `time` (HH:MM, Eastern) until

@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   buildRequestIpMessage,
+  mainStreamMatchChoices,
   mainStreamPickerOptions,
   parseFaceitMatchRoomLinks,
   parseMainStreamCommand,
@@ -34,6 +35,23 @@ test('the /cf mainstream picker lists upcoming matches not on the main stream, s
   assert.deepEqual(options, [{ label: 'Alpha vs Bravo', description: 'Fri, Dec 4 · 9:30 PM ET · Upper Bracket - Round 5', value: ROOM_A }]);
   const many = Array.from({ length: 30 }, (_, index) => ({ matchId: `m${index}`, matchup: `Team ${index}`, startIso: '2026-12-05T02:30:00.000Z' }));
   assert.equal(mainStreamPickerOptions(many).length, 25, 'a select menu holds 25');
+});
+
+test('/cf mainstream match: suggests upcoming games by date, time and teams, and fills in the link', () => {
+  const open = [
+    { matchId: ROOM_B, matchup: 'Charlie vs Delta', round: null, startIso: '2026-12-05T01:00:00.000Z', mainStream: true },
+    { matchId: ROOM_A, matchup: 'Alpha vs Bravo', round: 'Upper Bracket - Round 5', startIso: '2026-12-05T02:30:00.000Z', mainStream: false }
+  ];
+  assert.deepEqual(mainStreamMatchChoices(open, ''), [
+    { name: 'Fri, Dec 4 · 8:00 PM ET · Charlie vs Delta · 📺 on main stream', value: `https://www.faceit.com/en/cs2/room/${ROOM_B}` },
+    { name: 'Fri, Dec 4 · 9:30 PM ET · Alpha vs Bravo', value: `https://www.faceit.com/en/cs2/room/${ROOM_A}` }
+  ]);
+  assert.deepEqual(mainStreamMatchChoices(open, 'bravo alp').map((choice) => choice.value), [`https://www.faceit.com/en/cs2/room/${ROOM_A}`], 'typing narrows by team');
+  assert.deepEqual(mainStreamMatchChoices(open, 'upper').length, 1, 'or by round');
+  assert.deepEqual(mainStreamMatchChoices(open, `https://www.faceit.com/en/cs2/room/${ROOM_A}`), [], 'a pasted link is left alone');
+  assert.deepEqual(mainStreamMatchChoices(open, ROOM_A), [], 'a pasted room ID too');
+  const parsed = parseFaceitMatchRoomLinks(mainStreamMatchChoices(open, 'alpha')[0].value);
+  assert.deepEqual(parsed.links.map((link) => link.matchId), [ROOM_A], 'the picked value reads back as the match');
 });
 
 test('parseMainStreamCommand accepts the main stream spellings', () => {

@@ -371,13 +371,15 @@ When the official CROSSFIRE broadcast covers a match, stream staff run `/cf main
 
 | Option | What it does |
 |---|---|
-| `match` | FACEIT matchroom link, or several (spaces, commas or new lines between them; at most 10). Optional inside the match channel; left out anywhere else, it shows a list to pick from. |
+| `match` | Click it to pick an upcoming game from suggestions (date, time in ET and teams, soonest first; type team names to narrow it), or paste a FACEIT matchroom link, or several (spaces, commas or new lines between them; at most 10). Optional inside the match channel; left out anywhere else, it shows a list to pick several from. |
 | `stream` | Which CROSSFIRE stream (autocomplete from `MAIN_STREAM_URLS`; default the first). |
 | `caster1`, `producer` | Needed before the crew is posted in the Schedule channel. |
 | `caster2`, `observer`, `admin`, `social` | Optional crew. |
 | `remove` | `True` takes the match off the main stream. |
 
 Running it again for a match that is already on the main stream updates it: only the options given change, so `/cf mainstream match:<link> producer:@someone` swaps just the producer, and `stream:` moves it to another channel. The reply (only staff see it) also has the stream dropdown and the **Add/Edit production crew** button.
+
+The `match:` suggestions list every confirmed upcoming match (approved time, not started), marking the ones already on the main stream; picking one fills in its FACEIT link. Once a link is being pasted there are no suggestions, so Enter sends the link as typed. Discord refuses to send an option that was clicked but left empty: to use the list below, leave `match:` out entirely (or Backspace it away).
 
 **Several matches at once.** Paste several links in `match:`, or leave `match:` out (outside a match channel) to get a list of confirmed upcoming matches not on the main stream yet (soonest first, times in ET) and pick up to 10. The `stream:` and crew options given with the command apply to every match (each gets its own Schedule post), and `remove:True` with several links takes them all off. The reply lists each match and what happened, then sends each match's usual details with its own stream dropdown and crew button. A link that isn't a FACEIT matchroom stops the whole command, so nothing is half done.
 
