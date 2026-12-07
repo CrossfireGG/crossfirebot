@@ -105,6 +105,7 @@ function setup({ now = () => NOW } = {}) {
   const faceit = {
     getPlayerByNickname: async (nickname) => (nickname === 'ghost' ? null : {
       nickname,
+      player_id: `faceit-id-${nickname}`,
       country: 'us',
       ...(nickname === 'nosteam' ? {} : { steam_id_64: `765611980000000${String(nickname.replace(/\D/g, '')).padStart(2, '0')}` })
     }),
@@ -132,7 +133,7 @@ function setup({ now = () => NOW } = {}) {
 const captain = { id: '200000000000000001', username: 'alphacap', bot: false };
 const staff = { id: '200000000000000009', username: 'admin', bot: false };
 
-function interaction({ customId = null, user = captain, values = null, text = {}, users = {}, files = {}, checks = {}, picked = {}, options = {}, channel = null, modal = false, member = null, fromMessage = false }) {
+function interaction({ customId = null, user = captain, values = null, text = {}, users = {}, files = {}, checks = {}, picked = {}, selects = {}, options = {}, channel = null, modal = false, member = null, fromMessage = false }) {
   const log = { replies: [], updates: [], edits: [], followUps: [], modals: [] };
   const self = {
     customId,
@@ -158,6 +159,7 @@ function interaction({ customId = null, user = captain, values = null, text = {}
       getSelectedUsers: (id) => (users[id] ? collection(users[id]) : null),
       getUploadedFiles: (id) => (files[id] ? collection(files[id]) : null),
       getCheckboxGroup: (id) => checks[id] || [],
+      getStringSelectValues: (id) => selects[id] || [],
       getSelectedChannels: (id) => (picked[id] ? collection([{ id: picked[id] }]) : null)
     },
     options: {
@@ -175,7 +177,7 @@ const playerUser = (n) => ({ id: `30000000000000000${n}`, username: `user${n}`, 
 
 // Adds a player through both pages: page 1 (full name, IGN, nationality, date of birth), Next, then
 // page 2 (Discord, HLTV, FACEIT, SteamID64, Twitter). When page 1 is refused, `shown` is that answer.
-async function addPlayer(registration, slot, n, { nickname = `p${n}`, user = playerUser(n), by = captain, hltv = `https://www.hltv.org/player/${n}/${nickname}`, fullName = `Player ${n}`, alias = nickname, nationality = 'United States', dob = '01/02/2005', steamId = '', twitter = '' } = {}) {
+async function addPlayer(registration, slot, n, { nickname = `p${n}`, user = playerUser(n), by = captain, hltv = `https://www.hltv.org/player/${n}/${nickname}`, fullName = `Player ${n}`, alias = nickname, nationality = 'United States', dob = '01/02/2005', steamId = `765611980000000${String(n).padStart(2, '0')}`, twitter = '' } = {}) {
   const open = interaction({ customId: 'reg_slot', values: [String(slot)], user: by });
   await registration.handleComponent(open);
   assert.equal(open.log.modals.length, 1, 'page 1 opens');
@@ -231,12 +233,12 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   assert.equal(team.log.updates.length, 0);
   const form = lastShown(team);
   assert.match(form.content, /Logo saved/);
-  assert.deepEqual(buttonIds(form), ['reg_slot', 'reg_team', 'reg_review', 'reg_discard']);
+  assert.deepEqual(buttonIds(form), ['reg_slot', 'reg_team', 'reg_review', 'reg_discard', 'reg_questions', 'reg_paste']);
   // Pressing Register again now shows the form, and the team details can be edited from it.
   const back = interaction({ customId: 'reg_start' });
   await registration.handleComponent(back);
   assert.equal(back.log.replies[0].ephemeral, true);
-  assert.deepEqual(buttonIds(back.log.replies[0]), ['reg_slot', 'reg_team', 'reg_review', 'reg_discard']);
+  assert.deepEqual(buttonIds(back.log.replies[0]), ['reg_slot', 'reg_team', 'reg_review', 'reg_discard', 'reg_questions', 'reg_paste']);
   const teamForm = interaction({ customId: 'reg_team' });
   await registration.handleComponent(teamForm);
   assert.equal(teamForm.log.modals[0].custom_id, 'reg_team_submit');
@@ -255,9 +257,9 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   const twice = await addPlayer(registration, 5, 6, { user: playerUser(1) });
   assert.match(twice.shown.content, /can only be on one roster/);
   assert.deepEqual(buttonIds(twice.shown), ['reg_edit:5', 'reg_p2:5', 'reg_back']);
-  // A sub with no Steam account on FACEIT: their SteamID64 must be typed on page 2.
-  const sub = await addPlayer(registration, 5, 6, { nickname: 'nosteam' });
-  assert.match(sub.shown.content, /no Steam account linked, so type their SteamID64/);
+  // The SteamID64 is required, even when FACEIT has a Steam account linked.
+  const sub = await addPlayer(registration, 5, 6, { nickname: 'nosteam', steamId: '' });
+  assert.match(sub.shown.content, /SteamID64 is required \(paste their Steam profile link into https:\/\/steamid\.io to find it\)/);
   const typed = await addPlayer(registration, 5, 6, { nickname: 'nosteam', steamId: '76561198000000066' });
   assert.match(typed.shown.content, /Sub 1:\*\* nosteam/);
   assert.equal(typed.shown.embeds[0].color, 0x2ecc71, 'complete');
@@ -488,7 +490,7 @@ test('registration: a player is two forms: who they are, then their accounts', a
   assert.match(lastShown(added.pageOne).content, /^\*\*Starter 1\*\* · page 1 of 2 saved: BignTallMatt \(Matthew Drescher\) · United States · born 03\/04\/2007\nPress \*\*Next: page 2\*\*/);
   assert.deepEqual(buttonIds(lastShown(added.pageOne)), ['reg_p2:0', 'reg_edit:0', 'reg_back']);
   assert.equal(added.next.log.modals[0].title, 'Starter 1 · page 2 of 2');
-  assert.deepEqual(boxes(added.next), [['Discord username', 'discord', true], ['HLTV profile link', 'hltv', false], ['FACEIT profile link', 'faceit', true], ['SteamID64', 'steamId', false], ['Twitter / X (optional)', 'twitter', false]]);
+  assert.deepEqual(boxes(added.next), [['Discord username', 'discord', true], ['HLTV profile link', 'hltv', false], ['FACEIT profile link', 'faceit', true], ['SteamID64', 'steamId', true], ['Twitter / X (optional)', 'twitter', false]]);
   // SteamID64 left blank: the one linked on their FACEIT. The IGN is the one typed, not the FACEIT name.
   assert.match(added.shown.content, /^✅ \*\*Starter 1:\*\* BignTallMatt \(Matthew Drescher\) · United States · born 03\/04\/2007 · SteamID64 `76561198000000051`$/);
   assert.match(added.shown.embeds[0].description, /\*\*Starter 1\*\* · BignTallMatt \(Matthew Drescher\) · <@3000000000000000051> · United States · born 03\/04\/2007 · SteamID64 76561198000000051\n/);
@@ -787,6 +789,79 @@ test('registration: staff fill the form with test answers in one press, then sub
   assert.equal(saved.captainId, staff.id);
   assert.ok(saved.reviewMessageId, 'a review card was posted');
   assert.deepEqual([sheet.rows.at(-1).key, sheet.rows.at(-1).keyColumn, sheet.rows.at(-1).keyOnHeader], [`Team #${saved.number}`, 1, true]);
+});
+
+test('registration: captains copy the player questions, and paste each player\'s reply back in', async () => {
+  const { registration, channels } = setup();
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 24', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  const cap = { id: '200000000000000024', username: 'golfcap', bot: false };
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
+  await registration.handleComponent(interaction({
+    customId: 'reg_team_new', modal: true, user: cap,
+    text: { teamName: 'Golf', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' },
+    files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] }
+  }));
+
+  // 📋 Questions for players: one block to copy, in a code block.
+  const questions = interaction({ customId: 'reg_questions', user: cap });
+  await registration.handleComponent(questions);
+  const sent = questions.log.replies[0];
+  assert.equal(sent.ephemeral, true);
+  assert.match(sent.content, /Copy this and send it to each player/);
+  assert.match(sent.content, /```\nCrossfire Season 24 registration for Golf: fill this in and send it back to your captain\.\n\nFull name: \nIGN: \nNationality: \nDate of birth \(MM\/DD\/YYYY\): \nDiscord username: \nFACEIT profile link: \nHLTV profile link \(or none\): \nSteamID64 \(17 digits, from steamid\.io\): \nTwitter \/ X \(or none\): \n```/);
+
+  // 📥 Paste player answers: which spot (the first empty one is picked) and the reply.
+  const open = interaction({ customId: 'reg_paste', user: cap });
+  await registration.handleComponent(open);
+  const form = open.log.modals[0];
+  assert.equal(form.title, 'Paste player answers');
+  const slot = form.components[0].component;
+  assert.deepEqual([slot.type, slot.options.find((option) => option.default)?.label], [3, 'Starter 1']);
+
+  // A filled-in reply (the questions as sent): the player is saved, SteamID64 from FACEIT.
+  const reply = sent.content.split('```')[1].trim()
+    .replace('Full name: ', 'Full name: Player Seven')
+    .replace('IGN: ', 'IGN: p7')
+    .replace('Nationality: ', 'Nationality: USA')
+    .replace('(MM/DD/YYYY): ', '(MM/DD/YYYY): 03/14/2007')
+    .replace('Discord username: ', 'Discord username: @user7')
+    .replace('FACEIT profile link: ', 'FACEIT profile link: https://www.faceit.com/en/players/p7')
+    .replace('HLTV profile link (or none): ', 'HLTV profile link (or none): none')
+    .replace('from steamid.io): ', 'from steamid.io): 76561198000000007')
+    .replace('Twitter / X (or none):', 'Twitter / X (or none): @p7cs');
+  const paste = interaction({ customId: 'reg_pasted', modal: true, user: cap, selects: { slot: ['0'] }, text: { answers: reply } });
+  await registration.handleComponent(paste);
+  assert.match(paste.log.edits.at(-1).content, /✅ \*\*Starter 1:\*\* p7 \(Player Seven\) · United States · born 03\/14\/2007 · SteamID64 `76561198000000007` · no HLTV/);
+  const saved = (await store.getRegistrationDraft(cap.id)).players[0];
+  assert.deepEqual([saved.alias, saved.discord, saved.discordId, saved.faceit, saved.hltv, saved.twitter, saved.faceitId], ['p7', 'user7', '300000000000000007', 'https://www.faceit.com/en/players/p7', '', 'https://x.com/p7cs', 'faceit-id-p7'], 'their FACEIT ID, from FACEIT');
+
+  // Written another way (any order, other labels, the answer under its label): still read.
+  const loose = interaction({ customId: 'reg_pasted', modal: true, user: cap, selects: { slot: ['1'] }, text: { answers: '**Name:** Player Eight\n- discord: user8\nign - p8\ncountry = Canada\nDOB:\n01/02/2006\nfaceit: https://www.faceit.com/en/players/p8\nsteam: 76561198000000008' } });
+  await registration.handleComponent(loose);
+  assert.match(loose.log.edits.at(-1).content, /✅ \*\*Starter 2:\*\* p8 \(Player Eight\) · Canada · born 01\/02\/2006/);
+
+  // Something wrong: the usual fix message, and that page opens filled in with what was pasted.
+  const wrong = interaction({ customId: 'reg_pasted', modal: true, user: cap, selects: { slot: ['2'] }, text: { answers: reply.replace('IGN: p7', 'IGN: p9').replace('Discord username: @user7', 'Discord username: @user9').replace('/players/p7', '/players/p9').replace('Nationality: USA', 'Nationality: Murica') } });
+  await registration.handleComponent(wrong);
+  const fix = wrong.log.edits.at(-1);
+  assert.match(fix.content, /\*\*Starter 3\*\*: some details need fixing\.\n• Nationality `Murica` isn't a country/);
+  assert.deepEqual(buttonIds(fix), ['reg_edit:2', 'reg_back']);
+  const page1 = interaction({ customId: 'reg_edit:2', user: cap });
+  await registration.handleComponent(page1);
+  assert.deepEqual(page1.log.modals[0].components.map((part) => part.component.value), ['Player Seven', 'p9', 'Murica', '03/14/2007']);
+  await registration.handleComponent(interaction({ customId: 'reg_player:2', modal: true, user: cap, text: { fullName: 'Player Seven', alias: 'p9', nationality: 'Mexico', dob: '03/14/2007' } }));
+  const page2 = interaction({ customId: 'reg_p2:2', user: cap });
+  await registration.handleComponent(page2);
+  assert.deepEqual(page2.log.modals[0].components.map((part) => part.component.value), ['@user9', undefined, 'https://www.faceit.com/en/players/p9', '76561198000000007', '@p7cs'], 'page 2 filled in from the paste');
+  // No SteamID64 in the reply: it's required.
+  const noSteam = interaction({ customId: 'reg_pasted', modal: true, user: cap, selects: { slot: ['3'] }, text: { answers: reply.replace(/IGN: p7/, 'IGN: p10').replace('@user7', '@user10').replace('/players/p7', '/players/p10').replace('from steamid.io): 76561198000000007', 'from steamid.io): ') } });
+  await registration.handleComponent(noSteam);
+  assert.match(noSteam.log.edits.at(-1).content, /\*\*Starter 4\*\*: some details need fixing\.\n• SteamID64 is required/);
+
+  // Nothing that looks like answers.
+  const junk = interaction({ customId: 'reg_pasted', modal: true, user: cap, selects: { slot: ['3'] }, text: { answers: 'hey here you go lol' } });
+  await registration.handleComponent(junk);
+  assert.match(junk.log.edits.at(-1).content, /Couldn't find any answers in that/);
 });
 
 test('registration: tabs staff made (linked in step 3) are used as they are', async () => {

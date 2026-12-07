@@ -325,10 +325,12 @@ test("the registrations tab block: Roster Tracking's columns, then the registrat
   };
   const block = registrationBlock(registration, { linkLabel: '…' });
   assert.equal(block.rows.length, 11, 'a Roster Tracking block');
-  assert.ok(block.rows.every((row) => row.length === 11), 'A-K');
+  assert.ok(block.rows.every((row) => row.length === 12), 'A-L');
   const [header, team, players] = block.rows;
-  assert.deepEqual(header, ['Team #4', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', 'Status', 'Applied EST', 'PayPal Email'], 'Team # in A1, Roster Tracking\'s columns without Abbreviation, then the registration\'s');
-  assert.deepEqual(players, ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', 'Discord ID', 'DOB']);
+  assert.deepEqual(header, ['Team #4', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', 'Status', 'Applied EST', 'PayPal Email', 'FACEIT ID'], 'Team # in A1, Roster Tracking\'s columns without Abbreviation, then the registration\'s');
+  assert.deepEqual(players, ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', 'Discord ID', 'DOB', 'FACEIT ID']);
+  assert.equal(team[11], TEAM_ID, "the team's FACEIT ID in L");
+  assert.equal(registrationBlock({ ...registration, players: [{ ...registration.players[0], faceitId: '5ea07280-2399-4c7e-88ab-f2f7db0c449f' }] }).rows[3][11], '5ea07280-2399-4c7e-88ab-f2f7db0c449f', "a player's FACEIT ID in L");
   const at = (name) => cellText(team[header.indexOf(name)]);
   assert.deepEqual([team[0], at('Team'), at('Captain'), at('VRS')], ['Team Info', 'Alpha', 'cap', 'N/A']);
   assert.deepEqual(team[header.indexOf('FACEIT')], { text: 'faceit.com/...', url: `https://www.faceit.com/en/teams/${TEAM_ID}` });
@@ -666,8 +668,8 @@ test('sheet script: tabs staff made, linked by their gid, are used as they are',
   assert.equal(bg(books, 'S8 Registration', 2, 9), '#b7e1cd');
   // Painted like staff's S8 sheet: blue labels, orange player header, white cells, black row and column after each block.
   const look = (tab, r, c) => bg(books, tab, r, c);
-  assert.deepEqual([look('S8 Registration', 1, 1), look('S8 Registration', 1, 2), look('S8 Registration', 3, 1), look('S8 Registration', 3, 2), look('S8 Registration', 3, 11), look('S8 Registration', 5, 3)], ['#4a86e8', '#ffffff', '#4a86e8', '#ff9900', '#ff9900', '#ffffff']);
-  assert.deepEqual([look('S8 Registration', 12, 1), look('S8 Registration', 12, 12), look('S8 Registration', 1, 12), look('S8 Registration', 24, 5), look('S8 Registration', 15, 2)], ['#000000', '#000000', '#000000', '#000000', '#ff9900'], 'the second block too');
+  assert.deepEqual([look('S8 Registration', 1, 1), look('S8 Registration', 1, 2), look('S8 Registration', 3, 1), look('S8 Registration', 3, 2), look('S8 Registration', 3, 12), look('S8 Registration', 5, 3)], ['#4a86e8', '#ffffff', '#4a86e8', '#ff9900', '#ff9900', '#ffffff']);
+  assert.deepEqual([look('S8 Registration', 12, 1), look('S8 Registration', 12, 13), look('S8 Registration', 1, 13), look('S8 Registration', 24, 5), look('S8 Registration', 15, 2)], ['#000000', '#000000', '#000000', '#000000', '#ff9900'], 'the second block too');
   assert.equal(books.rnr.cell('S8 Registration', 14, 2).style.bold, true);
   assert.deepEqual([look('Public Record', 1, 1), look('Public Record', 3, 2), look('Public Record', 12, 10), look('Public Record', 13, 1)], ['#4a86e8', '#ff9900', '#000000', '#4a86e8']);
   assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Alpha', 'Bravo']);

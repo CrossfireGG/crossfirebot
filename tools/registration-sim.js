@@ -1052,7 +1052,7 @@ async function view() {
     faceit: {
       teams: Object.values(TEAMS).map((team) => ({ name: team.name, url: teamUrl(team), roster: team.roster, onFaceit: team.onFaceit })),
       notes: [
-        'drift has no Steam account linked on FACEIT (the form asks for their SteamID64)',
+        'drift has no Steam account linked on FACEIT (it makes no difference: the SteamID64 is always typed)',
         'onyx has no country on FACEIT (the form asks for their nationality)',
         'mako is not on the Alpha Wolves FACEIT team yet (staff see a note on the card)',
         'any other name is not on FACEIT'

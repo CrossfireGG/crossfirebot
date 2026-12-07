@@ -74,10 +74,62 @@ export function testDraftAnswers(tag = String(Date.now()).slice(-4)) {
         faceit: `https://www.faceit.com/en/players/test${code}_${index + 1}`,
         hltv: '',
         steamId: `7656119${digits}${String(index + 1).padStart(6, '0')}`,
+        faceitId: `00000000-0000-4000-8000-${digits}0000000${index + 1}`,
         dob: `200${index}-0${index + 1}-1${index}`
       }
     : null));
   return { team, players, paypalEmail: 'test-paypal@example.com', captainInput: '' };
+}
+
+// The questions a captain copies and sends to each player (📋 Questions for players), one per line
+// as "Label: answer". The player fills them in and sends them back; the captain pastes the reply
+// (📥 Paste player answers) and parsePlayerAnswers reads it. key: where the answer goes.
+export const PLAYER_QUESTIONS = [
+  { key: 'fullName', label: 'Full name', match: /^(full|real|legal)?\s*name$/i },
+  { key: 'alias', label: 'IGN', match: /\b(ign|alias|in[\s-]?game|nick(name)?|gamertag)\b/i },
+  { key: 'nationality', label: 'Nationality', match: /\b(nationality|country|nation)\b/i },
+  { key: 'dob', label: 'Date of birth (MM/DD/YYYY)', match: /\b(birth|dob|birthday|born)\b/i },
+  { key: 'discord', label: 'Discord username', match: /\bdiscord\b/i },
+  { key: 'faceit', label: 'FACEIT profile link', match: /\bface\s*it\b/i },
+  { key: 'hltv', label: 'HLTV profile link (or none)', match: /\bhltv\b/i },
+  { key: 'steamId', label: 'SteamID64 (17 digits, from steamid.io)', match: /\bsteam/i },
+  { key: 'twitter', label: 'Twitter / X (or none)', match: /\b(twitter|x)\b/i }
+];
+
+// The questions as one block to copy (a code block, so Discord shows a copy button).
+export function playerQuestionsText(teamName = '', season = '') {
+  const what = [season, teamName ? `registration for ${teamName}` : 'registration'].filter(Boolean).join(' ');
+  return [
+    `${what}: fill this in and send it back to your captain.`,
+    '',
+    ...PLAYER_QUESTIONS.map((question) => `${question.label}: `)
+  ].join('\n');
+}
+
+// A player's filled-in questions, pasted -> { fullName, alias, nationality, dob, discord, faceit,
+// hltv, steamId, twitter } (only the ones found). Reads "Label: answer" lines in any order, with an
+// answer on the line under its label too; code blocks, bullets and bold are ignored.
+export function parsePlayerAnswers(text = '') {
+  const lines = String(text).split(/\r?\n/)
+    .map((line) => line.replace(/`/g, '').replace(/\*\*|__/g, '').replace(/^\s*(?:[-*•>]|\d+[.)])\s*/, '').trim())
+    .filter((line) => !/send it back to your captain/i.test(line));
+  const answers = {};
+  const questionOf = (label) => PLAYER_QUESTIONS.find((question) => question.match.test(label.replace(/\(.*?\)/g, '').trim()));
+  for (let i = 0; i < lines.length; i += 1) {
+    const found = lines[i].match(/^([^:]{1,60}?)\s*[:=\-–]\s*(.*)$/) || lines[i].match(/^([^:]{1,60}?):\s*$/);
+    if (!found) continue;
+    // "https://..." isn't a label.
+    if (/^https?$/i.test(found[1].trim())) continue;
+    const question = questionOf(found[1]);
+    if (!question || question.key in answers) continue;
+    let answer = String(found[2] || '').trim();
+    if (!answer && lines[i + 1] && !(lines[i + 1].match(/^([^:]{1,60}?)\s*:/) && questionOf(lines[i + 1].split(':')[0]))) {
+      answer = lines[i + 1];
+      i += 1;
+    }
+    answers[question.key] = answer;
+  }
+  return answers;
 }
 
 // --- Settings (/cf registration) -----------------------------------------------------------------
@@ -673,11 +725,11 @@ function emailLink(address, text) {
 
 // The slot labels in column A, as on Roster Tracking ("Starter 1:").
 const BLOCK_SLOT_LABELS = SLOT_LABELS.map((label) => `${label}:`);
-// The registrations tab (A-K): "Team #4" in A1, the team's columns B-H (Roster Tracking's, without
-// Abbreviation), then Status, Applied EST and PayPal Email; the player rows are Roster Tracking's A-I,
-// then Discord ID and DOB.
-export const REGISTRATION_TEAM_COLUMNS = ['Status', 'Applied EST', 'PayPal Email'];
-const REGISTRATION_PLAYER_COLUMNS = ['Discord ID', 'DOB'];
+// The registrations tab (A-L): "Team #4" in A1, the team's columns B-H (Roster Tracking's, without
+// Abbreviation), then Status, Applied EST, PayPal Email and the team's FACEIT ID; the player rows are
+// Roster Tracking's A-I, then Discord ID, DOB and the player's FACEIT ID.
+export const REGISTRATION_TEAM_COLUMNS = ['Status', 'Applied EST', 'PayPal Email', 'FACEIT ID'];
+const REGISTRATION_PLAYER_COLUMNS = ['Discord ID', 'DOB', 'FACEIT ID'];
 const REGISTRATION_WIDTH = 8 + REGISTRATION_TEAM_COLUMNS.length;
 const statusLabel = (registration) => (registration.status ? STATUS_INFO[registration.status]?.label || registration.status : '');
 
@@ -696,12 +748,13 @@ export function registrationBlock(registration, { linkLabel = '…' } = {}) {
       'Team Info', team.name || '', r.captainName || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), '', team.vrs || '', logo,
       statusLabel(r).toUpperCase(),
       formatEasternShort(r.submittedAt),
-      emailLink(r.paypalEmail, 'PAYPAL')
+      emailLink(r.paypalEmail, 'PAYPAL'),
+      team.faceitTeamId || ''
     ]),
     pad(['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', ...REGISTRATION_PLAYER_COLUMNS]),
     ...BLOCK_SLOT_LABELS.map((label, index) => {
       const p = r.players?.[index] || {};
-      return pad([label, p.alias || '', p.discord || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', p.steamId || '', p.fullName || '', p.discordId || '', birthDateText(p.dob)]);
+      return pad([label, p.alias || '', p.discord || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', p.steamId || '', p.fullName || '', p.discordId || '', birthDateText(p.dob), p.faceitId || '']);
     })
   ];
   // The Status cell (I on the Team Info row) turns green once the team has paid.

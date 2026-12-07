@@ -50,6 +50,8 @@ import {
   draftProblems,
   emptyDraft,
   testDraftAnswers,
+  parsePlayerAnswers,
+  playerQuestionsText,
   LOGO_RULE,
   logoFileName,
   logoFolder,
@@ -82,6 +84,7 @@ import {
   setupFormValues,
   setupOptionsFromForm,
   slotLabel,
+  SLOT_LABELS,
   teamDetailsDone,
   validateEmail,
   validateTeam,
@@ -285,7 +288,12 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       button('reg_discard', 'Discard', ButtonStyle.Danger),
       ...linkButtons(settings)
     ));
-    if (draft.tester) components.push(row(button('reg_testfill', 'Fill with test answers', ButtonStyle.Secondary, { emoji: '🧪' })));
+    // Copy the player questions to send to the team, then paste each player's reply back in.
+    components.push(row(
+      button('reg_questions', 'Questions for players', ButtonStyle.Secondary, { emoji: '📋' }),
+      button('reg_paste', 'Paste player answers', ButtonStyle.Secondary, { emoji: '📥' }),
+      ...(draft.tester ? [button('reg_testfill', 'Fill with test answers', ButtonStyle.Secondary, { emoji: '🧪' })] : [])
+    ));
     return { content: notice ? String(notice).slice(0, 2000) : '', embeds: [embed], components, allowedMentions: noPings };
   }
 
@@ -530,22 +538,15 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     allowedMentions: noPings
   });
 
-  async function playerSubmitted(interaction, index) {
-    await interaction.deferUpdate();
-    if (!slotLabel(index)) return;
-    const context = await formContext(interaction);
-    if (!context) return;
-    const userId = interaction.user.id;
-    // Page 2's answers so far (an unfinished entry, or the saved player being edited) are kept.
-    const pending = {
-      ...playerValues(context.draft, index),
-      index,
-      fullName: fieldText(interaction, 'fullName').replace(/\s+/g, ' '),
-      alias: fieldText(interaction, 'alias'),
-      nationalityInput: fieldText(interaction, 'nationality'),
-      dobInput: fieldText(interaction, 'dob'),
+  // Page 1's answers ({ fullName, alias, nationality, dob }) on top of `pending` -> { pending, problems }.
+  function checkPageOne(pending, answers) {
+    Object.assign(pending, {
+      fullName: String(answers.fullName || '').trim().replace(/\s+/g, ' '),
+      alias: String(answers.alias || '').trim(),
+      nationalityInput: String(answers.nationality || '').trim(),
+      dobInput: String(answers.dob || '').trim(),
       pageOne: false
-    };
+    });
     const country = validateNewPlayer({ nationality: pending.nationalityInput }).errors.filter((error) => error.startsWith('Nationality'));
     const birth = parseBirthDate(pending.dobInput, now());
     const problems = [
@@ -554,12 +555,28 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       ...country,
       birth.ok ? null : birth.error
     ].filter(Boolean);
+    if (!problems.length) Object.assign(pending, { nationality: countryFromText(pending.nationalityInput), nationalityInput: countryFromText(pending.nationalityInput), dob: birth.iso, pageOne: true });
+    return { pending, problems };
+  }
+
+  async function playerSubmitted(interaction, index) {
+    await interaction.deferUpdate();
+    if (!slotLabel(index)) return;
+    const context = await formContext(interaction);
+    if (!context) return;
+    const userId = interaction.user.id;
+    // Page 2's answers so far (an unfinished entry, or the saved player being edited) are kept.
+    const { pending, problems } = checkPageOne({ ...playerValues(context.draft, index), index }, {
+      fullName: fieldText(interaction, 'fullName'),
+      alias: fieldText(interaction, 'alias'),
+      nationality: fieldText(interaction, 'nationality'),
+      dob: fieldText(interaction, 'dob')
+    });
     if (problems.length) {
       await saveDraft(userId, (draft) => ({ ...draft, pending }));
       await interaction.editReply(fixMessage(index, problems, pageButtons(index)));
       return;
     }
-    Object.assign(pending, { nationality: countryFromText(pending.nationalityInput), nationalityInput: countryFromText(pending.nationalityInput), dob: birth.iso, pageOne: true });
     await saveDraft(userId, (draft) => ({ ...draft, pending }));
     await interaction.editReply({
       content: [
@@ -588,7 +605,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         textInput('discord', 'Discord username', { value: pending.discordInput ?? pending.pickedName, placeholder: 'e.g. bigntallmatt', max: 40, description: "Not in this server yet? That's fine: they get their roles when they join." }),
         textInput('hltv', 'HLTV profile link', { value: pending.hltvInput, placeholder: 'https://www.hltv.org/player/… (blank if they have none)', required: false, max: 200 }),
         textInput('faceit', 'FACEIT profile link', { value: pending.faceitInput, placeholder: 'https://www.faceit.com/en/players/…', max: 200 }),
-        textInput('steamId', 'SteamID64', { value: pending.steamIdInput, placeholder: '7656119xxxxxxxxxx', required: false, max: 25, description: 'Leave blank to use the Steam account linked on their FACEIT.' }),
+        textInput('steamId', 'SteamID64', { value: pending.steamIdInput, placeholder: '7656119xxxxxxxxxx', max: 25, description: 'Required. 17 digits: paste their Steam profile link into steamid.io to find it.' }),
         textInput('twitter', 'Twitter / X (optional)', { value: pending.twitterInput, placeholder: '@handle', required: false, max: 100 })
       ));
   }
@@ -602,53 +619,141 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       await interaction.editReply(wizardPayload(context.draft, context.settings, 'That step expired. Pick the player again.'));
       return;
     }
-    // The Discord username: matched to a member of the server now, or when they join.
-    const discordInput = fieldText(interaction, 'discord');
-    const typedName = parseDiscordName(discordInput);
+    const { pending, problems } = await checkPageTwo(interaction, { ...context.draft.pending }, {
+      discord: fieldText(interaction, 'discord'),
+      hltv: fieldText(interaction, 'hltv'),
+      faceit: fieldText(interaction, 'faceit'),
+      steamId: fieldText(interaction, 'steamId'),
+      twitter: fieldText(interaction, 'twitter')
+    });
+    await saveDraft(userId, (draft) => ({ ...draft, pending }));
+    if (problems.length) {
+      await interaction.editReply(fixMessage(index, problems, pageButtons(index, { pageTwo: true })));
+      return;
+    }
+    await finishPlayer(interaction, context.settings, index);
+  }
+
+  // Page 2's answers as typed ({ discord, hltv, faceit, steamId, twitter }), without checking them:
+  // what page 2 shows filled in.
+  function pageTwoInputs(pending, answers) {
+    return Object.assign(pending, {
+      discordInput: String(answers.discord || '').trim(),
+      hltvInput: optionalText(String(answers.hltv || '').trim()),
+      faceitInput: String(answers.faceit || '').trim(),
+      steamIdInput: optionalText(String(answers.steamId || '').trim()).replace(/\s/g, ''),
+      twitterInput: optionalText(String(answers.twitter || '').trim())
+    });
+  }
+
+  // Page 2's answers on top of `pending` -> { pending, problems }: the Discord username matched to a
+  // member of the server (now, or when they join), the SteamID64 (required) and FACEIT checked.
+  async function checkPageTwo(interaction, pending, answers) {
+    pageTwoInputs(pending, answers);
+    const typedName = parseDiscordName(pending.discordInput);
     const guild = typedName.ok ? await findGuild(interaction.guildId) : null;
     const member = typedName.ok ? await findMember(guild, typedName) : null;
     const user = member?.user || null;
-    const pending = {
-      ...context.draft.pending,
-      discordInput,
-      pickedId: user?.id || null,
-      pickedName: user?.username || typedName.username || null,
-      hltvInput: optionalText(fieldText(interaction, 'hltv')),
-      faceitInput: fieldText(interaction, 'faceit'),
-      steamIdInput: optionalText(fieldText(interaction, 'steamId')).replace(/\s/g, ''),
-      twitterInput: optionalText(fieldText(interaction, 'twitter'))
-    };
-    const fix = async (lines) => {
-      await saveDraft(userId, (draft) => ({ ...draft, pending }));
-      await interaction.editReply(fixMessage(index, lines, pageButtons(index, { pageTwo: true })));
-    };
+    Object.assign(pending, { pickedId: user?.id || null, pickedName: user?.username || typedName.username || null });
+    const fix = (lines) => ({ pending, problems: lines });
     const nickname = faceitNicknameFromUrl(pending.faceitInput);
     const problems = [
       !typedName.ok ? typedName.error : typedName.id && !user ? "No one with that Discord ID is in this server. Type their Discord username instead." : user?.bot ? "That's a bot. Type the player's own Discord username." : null,
       nickname ? null : "That FACEIT link isn't a player profile. It should look like `https://www.faceit.com/en/players/<name>`.",
       pending.hltvInput && !/hltv\.org/i.test(pending.hltvInput) ? 'The HLTV link must be an hltv.org profile (leave it blank if they have none).' : null,
-      pending.steamIdInput && !/^7656119\d{10}$/.test(pending.steamIdInput) ? 'SteamID64 must be 17 digits and start with 7656119 (paste their Steam profile link into https://steamid.io to find it).' : null
+      !pending.steamIdInput ? 'SteamID64 is required (paste their Steam profile link into https://steamid.io to find it).'
+        : !/^7656119\d{10}$/.test(pending.steamIdInput) ? 'SteamID64 must be 17 digits and start with 7656119 (paste their Steam profile link into https://steamid.io to find it).' : null
     ].filter(Boolean);
     if (problems.length) return fix(problems);
-    // FACEIT confirms the account exists, and gives the SteamID64 when it wasn't typed.
+    // FACEIT confirms the account exists.
     let found = null;
     let faceitDown = !faceit;
+    pending.faceitId = '';
     if (faceit) {
       try {
-        found = playerFromFaceit(await faceit.getPlayerByNickname(nickname));
+        const account = await faceit.getPlayerByNickname(nickname);
+        found = playerFromFaceit(account);
+        // Their FACEIT ID (player_id): it stays the same when they change their nickname.
+        pending.faceitId = String(account?.player_id || '');
       } catch {
         faceitDown = true;
       }
     }
     if (!found && !faceitDown) return fix([`There's no FACEIT player called **${nickname}**. Check the link (open it in a browser to be sure).`]);
     pending.faceit = found?.faceit || pending.faceitInput;
-    pending.steamId = pending.steamIdInput || found?.steamId || '';
-    if (!pending.steamId) {
-      return fix([found
-        ? 'Their FACEIT has no Steam account linked, so type their SteamID64 (paste their Steam profile link into https://steamid.io to find it).'
-        : "Couldn't reach FACEIT, so type their SteamID64 (paste their Steam profile link into https://steamid.io to find it)."]);
+    pending.steamId = pending.steamIdInput;
+    return { pending, problems: [] };
+  }
+
+  // 📋 Questions for players: the questions as one block to copy and send to each player.
+  async function showPlayerQuestions(interaction) {
+    const context = await formContext(interaction);
+    if (!context) return;
+    const { draft, settings } = context;
+    await interaction.reply({
+      content: [
+        '📋 **Copy this and send it to each player.** When one sends it back filled in, press **📥 Paste player answers**, pick their spot and paste their whole reply.',
+        '```',
+        playerQuestionsText(draft.team?.name, settings.season),
+        '```'
+      ].join('\n'),
+      ephemeral: true,
+      allowedMentions: noPings
+    });
+  }
+
+  // 📥 Paste player answers: which spot, and the player's filled-in questions.
+  async function showPasteModal(interaction) {
+    const context = await formContext(interaction);
+    if (!context) return;
+    const players = context.draft.players || [];
+    const firstEmpty = SLOT_LABELS.findIndex((label, index) => !players[index]);
+    const slot = new StringSelectMenuBuilder().setCustomId('slot').setMinValues(1).setMaxValues(1).addOptions(SLOT_LABELS.map((label, index) => ({
+      label: (players[index] ? `${label} · ${players[index].alias} (replaces them)` : label).slice(0, 100),
+      value: String(index),
+      default: index === (firstEmpty < 0 ? 0 : firstEmpty)
+    })));
+    await interaction.showModal(new ModalBuilder().setCustomId('reg_pasted').setTitle('Paste player answers').addLabelComponents(
+      new LabelBuilder().setLabel('Which player is this?').setStringSelectMenuComponent(slot),
+      textInput('answers', 'Their answers', { style: TextInputStyle.Paragraph, max: 4000, placeholder: 'Paste the whole reply: Full name: …, IGN: …, Nationality: …', description: 'The questions from 📋 Questions for players, filled in. Any order is fine.' })
+    ));
+  }
+
+  // The pasted answers go through the same checks as the player's two forms; anything to fix opens
+  // that form filled in with what was pasted.
+  async function pastedAnswers(interaction) {
+    await interaction.deferUpdate();
+    const context = await formContext(interaction);
+    if (!context) return;
+    const userId = interaction.user.id;
+    let picked = [];
+    try {
+      picked = interaction.fields.getStringSelectValues('slot') || [];
+    } catch {
+      picked = [];
     }
-    await saveDraft(userId, (draft) => ({ ...draft, pending }));
+    const index = Number(picked[0]);
+    if (!slotLabel(index)) {
+      await interaction.editReply(wizardPayload(context.draft, context.settings, 'Pick which player it is, then paste their answers.'));
+      return;
+    }
+    const answers = parsePlayerAnswers(fieldText(interaction, 'answers'));
+    if (!Object.values(answers).some(Boolean)) {
+      await interaction.editReply(wizardPayload(context.draft, context.settings, "⚠️ Couldn't find any answers in that. Paste the player's filled-in questions from **📋 Questions for players** (lines like `IGN: johnny`)."));
+      return;
+    }
+    const one = checkPageOne(pageTwoInputs({ index }, answers), answers);
+    if (one.problems.length) {
+      await saveDraft(userId, (draft) => ({ ...draft, pending: one.pending }));
+      await interaction.editReply(fixMessage(index, one.problems, pageButtons(index)));
+      return;
+    }
+    const two = await checkPageTwo(interaction, one.pending, answers);
+    await saveDraft(userId, (draft) => ({ ...draft, pending: two.pending }));
+    if (two.problems.length) {
+      await interaction.editReply(fixMessage(index, two.problems, pageButtons(index, { pageTwo: true })));
+      return;
+    }
     await finishPlayer(interaction, context.settings, index);
   }
 
@@ -688,7 +793,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       await interaction.editReply(fixMessage(index, [`**${checked.player.alias}** can only be on one roster:`, ...conflictLines(conflicts)], pageButtons(index, { pageTwo: true })));
       return;
     }
-    const player = { ...checked.player, discord: String(checked.player.discord).replace(/^@/, ''), dob: birth.iso };
+    const player = { ...checked.player, discord: String(checked.player.discord).replace(/^@/, ''), dob: birth.iso, faceitId: pending.faceitId || '' };
     const saved = await saveDraft(userId, (current) => {
       const players = [...(current.players || [])];
       players[index] = player;
@@ -1718,6 +1823,9 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       case 'reg_final': return finalSubmitted(interaction);
       case 'reg_discard': return confirmDiscard(interaction);
       case 'reg_testfill': return testFill(interaction);
+      case 'reg_questions': return showPlayerQuestions(interaction);
+      case 'reg_paste': return showPasteModal(interaction);
+      case 'reg_pasted': return pastedAnswers(interaction);
       case 'reg_discardyes': return discard(interaction);
       case 'reg_withdraw': return confirmWithdraw(interaction, arg);
       case 'reg_withdrawyes': return withdraw(interaction, arg);
