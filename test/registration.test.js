@@ -135,33 +135,25 @@ test('registration settings: a closing time, the season start, and the registrat
   assert.equal(parseClosesAt('whenever', NOW), null);
   const timed = planRegistrationSettings(base, { closes: '1/15 6pm' }, { now: NOW }).settings;
   assert.equal(timed.closesAt, '2027-01-15T23:00:00.000Z');
-  assert.ok(settingsLines(timed, NOW).includes('**Closes:** Jan 15, 2027, 6:00 PM ET'));
+  assert.ok(settingsLines(timed, NOW).includes('Closes: Jan 15, 2027, 6:00 PM ET'));
   assert.equal(registrationState({ ...timed, open: true }, Date.parse('2027-01-15T22:59:00Z')).open, true, 'open until the minute');
   assert.equal(registrationState({ ...timed, open: true }, Date.parse('2027-01-15T23:01:00Z')).reason, 'Crossfire Season 8 registration closed Jan 15, 2027, 6:00 PM ET.');
   assert.match(panelCard({ ...timed, open: true }, {}, NOW).description, /Registration closes \*\*Jan 15, 2027, 6:00 PM ET\*\*\./);
   assert.match(planRegistrationSettings(base, { closes: '12/5 9am' }, { now: NOW }).errors[0], /`closes:` Dec 5, 2026, 9:00 AM ET is in the past/);
   assert.equal(planRegistrationSettings(timed, { closes: 'none' }, { now: NOW }).settings.closesAt, null);
-  // The season start: when roster changes move to the season's Roster Tracking tab.
-  const starts = planRegistrationSettings(base, { seasonStarts: '1/20 7pm' }, { now: NOW });
-  assert.deepEqual([starts.ok, starts.settings.seasonStartsAt], [true, '2027-01-21T00:00:00.000Z']);
-  assert.match(settingsLines(starts.settings, NOW).find((line) => line.startsWith('**Season starts:**')), /<t:1800489600:F>.*roster changes then use this season's Roster Tracking tab/);
-  assert.equal(setupFormValues(starts.settings, NOW).seasonStarts, '1/20/2027 7:00 PM');
-  assert.match(planRegistrationSettings(base, { seasonStarts: 'soon' }, { now: NOW }).errors[0], /Couldn't read `season_starts:` "soon"/);
-  assert.match(planRegistrationSettings(base, { seasonStarts: '12/1' }, { now: NOW }).errors[0], /`season_starts:` .* has already passed/);
-  assert.equal(planRegistrationSettings(starts.settings, { seasonStarts: 'none' }, { now: NOW }).settings.seasonStartsAt, null);
   // The registration sheet: a Google Sheet link, or the default.
   const link = 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0';
   const sheet = planRegistrationSettings(base, { sheetUrl: link }, { now: NOW }).settings;
   assert.deepEqual([sheet.sheetUrl, sheet.spreadsheetId], [link, '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789']);
   assert.match(planRegistrationSettings(base, { sheetUrl: 'https://example.com/sheet' }, { now: NOW }).errors[0], /`sheet:` must be a Google Sheet link/);
   assert.deepEqual(Object.values(planRegistrationSettings(sheet, { sheetUrl: 'none' }, { now: NOW }).settings).slice(-2), ['', null]);
-  assert.deepEqual(settingsChanges(base, { ...base, ...sheet, seasonStartsAt: 'x', closesAt: 'y' }), ['closing time', 'season start', 'registration sheet']);
+  assert.deepEqual(settingsChanges(base, { ...base, ...sheet, closesAt: 'y' }), ['closing time', 'registration sheet']);
 });
 
 test('setup forms: boxes start filled in, and only the boxes changed become options', () => {
   const settings = { season: 'S8', fee: '$200', cap: 32, opensAt: '2026-12-08T00:00:00.000Z', closesOn: '2027-01-15', rulesUrl: 'https://rules.example' };
   const before = setupFormValues(settings, NOW);
-  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027 11:59 PM', seasonStarts: '', sheetUrl: '', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '', rosterUrl: '' });
+  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027 11:59 PM', sheetUrl: '', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '', rosterUrl: '' });
   assert.equal(parseOpensAt(before.opens, NOW), Date.parse(settings.opensAt), 'the shown time reads back the same');
   const past = setupFormValues(settings, Date.parse('2027-02-01T00:00:00Z'));
   assert.deepEqual([past.opens, past.closes], ['', ''], 'times already passed start empty');
@@ -173,7 +165,7 @@ test('setup forms: boxes start filled in, and only the boxes changed become opti
   // The VRS date: teams give their VRS team as of it.
   const dated = planRegistrationSettings({ season: 'S8', reviewChannelId: '1' }, { vrsDate: '1/5/2027' }, { now: NOW }).settings;
   assert.deepEqual([dated.vrsDate, setupFormValues(dated, NOW).vrsDate], ['2027-01-05', '1/5/2027']);
-  assert.ok(settingsLines(dated, NOW).includes('**VRS date:** January 5, 2027 (teams give their VRS team as of this date)'));
+  assert.ok(settingsLines(dated, NOW).some((line) => line.endsWith('VRS date: January 5, 2027')));
   assert.match(panelCard({ ...dated, open: true }, {}, NOW).fields[0].value, /VRS team \(as of January 5, 2027\) and logo \(PNG, at least 500 × 500 pixels, transparent background\)/);
   assert.equal(planRegistrationSettings(dated, { vrsDate: 'none' }, { now: NOW }).settings.vrsDate, null);
   assert.match(planRegistrationSettings(dated, { vrsDate: 'soon' }, { now: NOW }).errors[0], /Couldn't read `vrs_date:` "soon"/);
@@ -199,9 +191,9 @@ test('registration before its opening time: the panel is up with a countdown, th
   assert.deepEqual([after.open, after.upcoming, after.buttonLabel], [true, false, 'Register Your Team']);
   assert.doesNotMatch(after.description, /opens/);
 
-  assert.ok(settingsLines(settings, NOW).includes(`**Opens:** <t:${unix}:F> (<t:${unix}:R>); the Register button is off until then`));
-  assert.ok(settingsLines(settings, Date.parse(opensAt)).includes('**Opens:** right away'));
-  assert.ok(settingsLines({}, NOW).includes('**Opens:** right away'));
+  assert.ok(settingsLines(settings, NOW).includes(`Opens: <t:${unix}:F> (<t:${unix}:R>) (the Register button is off until then)`));
+  assert.ok(settingsLines(settings, Date.parse(opensAt)).includes('Opens: right away'));
+  assert.ok(settingsLines({}, NOW).includes('Opens: right away'));
 });
 
 test('team details: the FACEIT link must be a team page; VRS N/A spellings are tidied', () => {

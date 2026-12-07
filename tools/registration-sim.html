@@ -479,7 +479,7 @@ function fillSample(json) {
   } else if (id === 'reg_setm_main') {
     // The setup's three steps: dates from today (the simulator's clock).
     var day = function (days) { var d = new Date(Date.now() + days * 86400000); return (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear(); };
-    set('season', 'Crossfire Season 8'); set('opens', ''); set('closes', day(14) + ' 11:59 PM'); set('seasonStarts', day(21) + ' 7:00 PM'); set('cap', '32');
+    set('season', 'Crossfire Season 8'); set('opens', ''); set('closes', day(14) + ' 11:59 PM'); set('cap', '32');
   } else if (id === 'reg_setm_more') {
     set('fee', '$200 per team + $8 PayPal fee'); set('paymentLink', 'https://www.paypal.com/ncp/payment/SIMULATED');
     set('rulesUrl', location.origin + '/rules'); set('vrsUrl', 'https://github.com/ValveSoftware/counter-strike_regional_standings');

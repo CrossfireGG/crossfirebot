@@ -214,8 +214,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   // --- The roster tab -------------------------------------------------------------------------------
   // Roster changes, captain checks, duplicate checks and the Arena's Steam lookup all read the tab in
   // config.rosterSpreadsheetId / config.rosterSheetName. ROSTER_SPREADSHEET_ID / ROSTER_SHEET_NAME
-  // set it until a season starts; at the season's start time (setup step 1) the bot switches it to
-  // that season's Roster Tracking tab and keeps that (settings.rosterTab), so a restart doesn't undo it.
+  // set it until a season's sign-ups open; then the bot switches it to that season's roster tab (see
+  // switchRosterTab) and keeps that (settings.rosterTab), so a restart doesn't undo it.
   const envRosterTab = { spreadsheetId: config.rosterSpreadsheetId, sheetName: config.rosterSheetName };
   function useRosterTab(tab) {
     config.rosterSpreadsheetId = tab?.spreadsheetId || envRosterTab.spreadsheetId;
@@ -223,18 +223,17 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   }
   const rosterTabName = () => `"${config.rosterSheetName}"`;
 
-  // Once the season's start time has passed: roster changes move to its Roster Tracking tab, and
-  // staff are told in the review channel. Only with the sheet script connected (it made the tab).
-  async function switchRosterAtSeasonStart(settings) {
-    const startsAt = Date.parse(settings.seasonStartsAt || '');
-    if (!settings.season || !Number.isFinite(startsAt) || now() < startsAt) return;
-    if (settings.rosterTab?.season === settings.season || scheduleSheet.mode !== 'apps-script') return;
+  // As soon as sign-ups open (at Post, or at the opening time), Roster Change tickets move to the
+  // season's tab, and staff are told in the review channel. With staff's own tabs: the roster changes
+  // tab they linked (found by its gid; tickets use its name), or nothing moves without one. Otherwise:
+  // the season's Roster Tracking tab the bot made. Only with the sheet script connected.
+  async function switchRosterTab(settings) {
+    if (!settings.season || settings.rosterTab?.season === settings.season || scheduleSheet.mode !== 'apps-script') return;
+    if (!settings.open || now() < Date.parse(settings.opensAt || '')) return;
     const target = seasonSheet(settings.season, settings);
-    // Staff's own sheet: the roster changes tab they linked (found by its gid; roster changes use its
-    // name), or nothing to switch to.
+    if (target.ownTab && target.rosterGid === null) return;
     let ownName = null;
     if (target.ownTab) {
-      if (target.rosterGid === null) return;
       const ready = await queued(async () => scheduleSheet.setupRosterTab({ spreadsheetId: target.rosterSpreadsheetId, sheetGid: target.rosterGid, column: ROSTER_HISTORY_COLUMN, look: SHEET_LOOK }));
       if (!ready.ok || !ready.sheetName) {
         console.error(`[Registration] Roster changes tab for ${settings.season} not ready: ${ready.error || 'no tab name'}`);
@@ -250,14 +249,14 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     useRosterTab(tab);
     await appendAuditLog({ type: 'roster_tab_switched', season: settings.season, spreadsheetId: tab.spreadsheetId, sheetName: tab.sheetName }).catch(() => null);
     const review = settings.reviewChannelId ? await client.channels.fetch(settings.reviewChannelId).catch(() => null) : null;
-    await review?.send?.({ content: `📋 **${settings.season}** has started. Roster changes now use the "${tab.sheetName}" tab (before: ${before}).`, allowedMentions: noPings }).catch(() => null);
+    await review?.send?.({ content: `📋 **${settings.season}** sign-ups are open. Roster changes now use the "${tab.sheetName}" tab (before: ${before}).`, allowedMentions: noPings }).catch(() => null);
   }
 
-  // Once a minute: the roster tab switches at the season's start, and the panel turns on at the
+  // Once a minute: the roster tab switches (see switchRosterTab), and the panel turns on at the
   // opening time and off after the closing time.
   async function tick() {
     const settings = await getRegistrationSettings();
-    await switchRosterAtSeasonStart(settings).catch((error) => console.error('[Registration] Switching the roster tab failed:', error?.message || error));
+    await switchRosterTab(settings).catch((error) => console.error('[Registration] Switching the roster tab failed:', error?.message || error));
     if (!settings.season || !settings.panelMessageId) return;
     if (panelState(settings) !== shownState) await refreshPanel(settings);
     armOpenTimer(settings);
@@ -977,12 +976,12 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       look: sheetGid !== null ? SHEET_LOOK : null,
       publicLook: gidFromUrl(settings.teamListUrl) !== null ? SHEET_LOOK : null,
       // The roster changes tab staff made (S8 Roster changes): paid teams are added to it, and roster
-      // changes use it from the season start.
+      // changes use it once sign-ups open.
       rosterGid: sheetGid !== null ? gidFromUrl(settings.rosterUrl) : null,
       rosterSpreadsheetId: spreadsheetIdFromUrl(settings.rosterUrl) || spreadsheetId,
       publicSpreadsheetId: spreadsheetIdFromUrl(settings.teamListUrl) || config.registrationPublicSpreadsheetId || spreadsheetId,
-      templateSpreadsheetId: config.rosterSpreadsheetId,
-      templateSheetName: config.rosterSheetName,
+      templateSpreadsheetId: envRosterTab.spreadsheetId, // ROSTER_SPREADSHEET_ID / ROSTER_SHEET_NAME, even once roster changes moved to the season tab
+      templateSheetName: envRosterTab.sheetName,
       linkLabel: config.rosterLinkLabel || '…',
       tabs: seasonTabNames(season)
     };
@@ -1400,7 +1399,6 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       paymentLink: interaction.options.getString('payment_link'),
       opens: interaction.options.getString('opens'),
       closes: interaction.options.getString('closes'),
-      seasonStarts: interaction.options.getString('season_starts'),
       sheetUrl: interaction.options.getString('sheet'),
       cap: interaction.options.getInteger('cap'),
       reviewChannelId: interaction.options.getChannel('review_channel')?.id || null,
@@ -1453,6 +1451,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     armOpenTimer(saved);
     await appendAuditLog({ type: 'registration_opened', actorId: userId, season: saved.season, opensAt: saved.opensAt || null }).catch(() => null);
     const tabs = scheduleSheet.mode === 'apps-script' ? await setupSeasonTabs(saved.season) : null;
+    // Linked roster changes tab: Roster Change tickets move to it now if sign-ups are already open.
+    await switchRosterTab(await getRegistrationSettings()).catch((error) => console.error('[Registration] Switching the roster tab failed:', error?.message || error));
     const warnings = [
       saved.paymentLink ? null : `⚠️ No payment link yet: add ${fromSetup ? 'one (Season, fee & cap)' : '`payment_link:`'} before accepting teams.`,
       scheduleSheet.mode === 'apps-script' ? null : "⚠️ No Google Sheet is connected, so sign-ups won't be written to a sheet or the roster tab."
@@ -1484,7 +1484,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         const roster = await queued(async () => scheduleSheet.setupRosterTab({ spreadsheetId: target.rosterSpreadsheetId, sheetGid: target.rosterGid, column: ROSTER_HISTORY_COLUMN, look: SHEET_LOOK }))
           .catch((error) => ({ ok: false, error: error?.message || String(error) }));
         lines.push(roster.ok
-          ? `📋 Paid teams go on the roster changes tab ("${roster.sheetName}")${roster.created ? ', which now has its ROSTER CHANGE HISTORY box' : ''}. Roster changes use it from the season start.`
+          ? `📋 Paid teams go on the roster changes tab ("${roster.sheetName}")${roster.created ? ', which now has its ROSTER CHANGE HISTORY box' : ''}. Roster changes use it as soon as sign-ups open.`
           : `⚠️ Couldn't get the roster changes tab ready: ${roster.error}`);
       }
       return lines.join('\n');
@@ -1589,9 +1589,9 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   // --- The setup: /cf registration on its own ----------------------------------------------------
   // Three steps, each a form already filled in with what's set (Discord shows a form only after a
   // click, so each step ends with a Next button):
-  //   1. Season & dates: season name, sign-ups open at, sign-ups close at, season starts, team cap
+  //   1. Season & dates: season name, sign-ups open at, sign-ups close at, team cap
   //   2. Payment & links: entry fee, payment link, rules link, VRS standings link, VRS date
-  //   3. Sheets & channels: registration sheet, public team list, Register panel channel, review channel
+  //   3. Sheets & channels: registration sheet, public team list, roster changes tab, Register panel channel, review channel
   // Then a summary with anything wrong, and Post, which puts it all live. Changes wait here, per
   // person, until Post (or a bot restart).
   const setups = new Map(); // userId -> { options, channelId, commandChannelId, step }
@@ -1638,7 +1638,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   // The settings' messages name the /cf options; the setup names its boxes.
   const SETUP_WORDS = [
     ['`season:`', 'the season name'], ['`review_channel:`', 'the review channel (step 3)'], ['`opens:`', '**Sign-ups open at**'],
-    ['`closes:`', '**Sign-ups close at**'], ['`season_starts:`', '**Season starts**'], ['`sheet:`', '**Registration sheet**'],
+    ['`closes:`', '**Sign-ups close at**'], ['`sheet:`', '**Registration sheet**'],
     ['`payment_link:`', '**Payment link**'], ['`rules:`', '**Rules link**'], ['`vrs_standings:`', '**VRS standings link**'], ['`vrs_date:`', '**VRS date**'],
     ['`team_list:`', '**Public team list**'], ['`roster_tab:`', '**Roster changes tab**']
   ];
@@ -1664,10 +1664,6 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       ? '**Live now:** nothing yet: registration has never been opened.'
       : `**Live now:** ${existing.season} · ${live.open ? 'open' : live.upcoming ? `opens ${discordTime(live.opensMs)}` : 'closed'}${existing.panelChannelId ? ` · panel in <#${existing.panelChannelId}>` : ''}`;
     const steps = STEP_KINDS.map((kind, index) => `${index < setup.step ? '✅' : index === setup.step ? '➡️' : '⬜'} ${index + 1}. ${SETUP_FORMS[kind].name}`).join('   ');
-    const previewSheet = seasonSheet(preview.season, preview);
-    const switching = preview.seasonStartsAt && preview.rosterTab?.season !== preview.season && (!previewSheet.ownTab || previewSheet.rosterGid !== null)
-      ? ` · switches to ${previewSheet.ownTab ? 'the roster changes tab you linked' : `"${seasonTabNames(preview.season).roster}"`} when the season starts`
-      : '';
     const description = [
       steps,
       '',
@@ -1678,9 +1674,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
           : `Nothing changed. Edit a step below, or press **${postLabel}**.`)
         : `Press **Next** for step ${setup.step + 1} of ${STEP_KINDS.length}. Nothing is live until you post.`,
       '',
-      `**Panel channel:** ${targetId ? `<#${targetId}>` : 'pick one in step 3'}`,
-      ...settingsLines(preview, now()),
-      `**Roster changes use:** ${rosterTabName()}${switching}`,
+      ...settingsLines(preview, now(), { panel: targetId ? `<#${targetId}>` : 'pick one in step 3' }),
       ...(errors.length ? ['', ...errors.map((error) => `⚠️ ${setupWords(error)}`)] : [])
     ].join('\n');
     const editRow = row(...STEP_KINDS.map((kind, index) => button(kind, `${index + 1}. ${SETUP_FORMS[kind].name}`, ButtonStyle.Secondary, { emoji: '✏️' })));
@@ -1715,7 +1709,6 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         ['season', 'Season name', { placeholder: 'Crossfire Season 8', max: 60, description: 'A new name starts a new season: sign-ups count from #1 and get new sheet tabs.' }],
         ['opens', 'Sign-ups open at (Eastern time)', { placeholder: 'e.g. 1/5 7pm (blank = open as soon as it is posted)', required: false, max: 60, description: 'Teams see the panel before this; its button turns on at this time.' }],
         ['closes', 'Sign-ups close at (Eastern time)', { placeholder: 'e.g. 1/15 11:59pm, or 1/15 (blank = no end)', required: false, max: 60, description: 'A date alone closes at 11:59 PM that day.' }],
-        ['seasonStarts', 'Season starts at (Eastern time)', { placeholder: 'e.g. 1/20 7pm (blank = no switch)', required: false, max: 60, description: "Roster changes switch to this season's Roster Tracking tab then." }],
         ['cap', 'Team cap', { placeholder: 'e.g. 32 (blank = no cap)', required: false, max: 3, description: 'The panel shows Teams paid: X/cap.' }]
       ]
     },
@@ -1736,7 +1729,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       fields: [
         ['sheetUrl', 'Registration tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Open the tab and copy the address bar. Every sign-up is written on it.' }],
         ['teamListUrl', 'Public team list tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Every team is listed on it once it submits. A "Registered teams" button on the panel.' }],
-        ['rosterUrl', 'Roster changes tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=…', required: false, max: 300, description: 'Paid teams are added here. Roster changes use it from the season start.' }],
+        ['rosterUrl', 'Roster changes tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=…', required: false, max: 300, description: 'Paid teams are added here. Roster changes use it as soon as sign-ups open.' }],
         ['panelChannel', 'Post the Register panel in', { channel: true, description: 'Where captains press Register Your Team.' }],
         ['reviewChannel', 'Staff review sign-ups in', { channel: true, description: 'Accept, Decline and Mark paid happen here.' }]
       ]

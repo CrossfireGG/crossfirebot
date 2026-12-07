@@ -188,7 +188,7 @@ export function parseOpensAt(text, now = Date.now()) {
 }
 
 // The settings after the setup (or openSeason): only the options given change, "none" clears
-// one. options: { season, fee, paymentLink, opens, closes, seasonStarts, sheetUrl, cap, reviewChannelId, rulesUrl, vrsUrl,
+// one. options: { season, fee, paymentLink, opens, closes, sheetUrl, cap, reviewChannelId, rulesUrl, vrsUrl,
 // vrsDate, teamListUrl, rosterUrl }.
 export function planRegistrationSettings(existing = {}, options = {}, { now = Date.now() } = {}) {
   const next = { ...existing };
@@ -214,17 +214,6 @@ export function planRegistrationSettings(existing = {}, options = {}, { now = Da
         next.closesAt = new Date(ms).toISOString();
         next.closesOn = null;
       }
-    }
-  }
-  // When the season starts: the bot switches roster changes to the season's Roster Tracking tab.
-  if (options.seasonStarts != null) {
-    if (clearWord(options.seasonStarts)) {
-      next.seasonStartsAt = null;
-    } else {
-      const ms = parseOpensAt(options.seasonStarts, now);
-      if (ms == null) errors.push(`Couldn't read \`season_starts:\` "${options.seasonStarts}". Try 1/20 7pm (Eastern time).`);
-      else if (ms <= now) errors.push(`\`season_starts:\` ${formatEastern(new Date(ms).toISOString())} has already passed.`);
-      else next.seasonStartsAt = new Date(ms).toISOString();
     }
   }
   // The registration spreadsheet (the season's tabs go there); blank = the bot's REGISTRATION_SPREADSHEET_ID.
@@ -271,24 +260,41 @@ export function planRegistrationSettings(existing = {}, options = {}, { now = Da
   return { ok: errors.length === 0, errors, settings: next, newSeason: Boolean(existing.season) && next.season !== existing.season };
 }
 
-export function settingsLines(settings = {}, now = Date.now()) {
+// The settings for staff, in sections, with short links instead of long addresses.
+// extra: { panel: '<#id>' or text (the setup panel's channel) }.
+export function settingsLines(settings = {}, now = Date.now(), extra = {}) {
+  const open = (url, text) => (/^https?:\/\//i.test(String(url || '')) ? `[${text}](${url})` : String(url || ''));
+  const ownTab = gidFromUrl(settings.sheetUrl) !== null;
+  const rosterLinked = gidFromUrl(settings.rosterUrl) !== null;
+  const registration = ownTab
+    ? open(settings.sheetUrl, 'open tab')
+    : settings.sheetUrl ? open(settings.sheetUrl, 'open sheet') : 'the default sheet (REGISTRATION_SPREADSHEET_ID)';
+  const publicList = !settings.teamListUrl ? 'not linked'
+    : open(settings.teamListUrl, gidFromUrl(settings.teamListUrl) !== null ? 'open tab' : spreadsheetIdFromUrl(settings.teamListUrl) ? 'open sheet' : 'open');
+  const roster = !settings.rosterUrl ? "not linked (paid teams aren't added to a roster tab)"
+    : rosterLinked ? open(settings.rosterUrl, 'open tab')
+      : `⚠️ ${open(settings.rosterUrl, 'this link')} is a whole sheet: open the tab and copy the address bar (it ends in #gid=…)`;
+  const vrs = settings.vrsUrl ? open(settings.vrsUrl, 'open') : 'not linked';
   return [
-    `**Season:** ${settings.season || 'not set'}`,
-    `**Entry fee:** ${settings.fee || 'not shown'}`,
-    `**Payment link:** ${settings.paymentLink || '⚠️ not set (needed to accept teams)'}`,
-    `**Opens:** ${now < opensMs(settings) ? `${discordTime(opensMs(settings))}; the Register button is off until then` : 'right away'}`,
-    `**Closes:** ${settings.closesAt || settings.closesOn ? closesText(settings) : 'no end date'}`,
-    `**Season starts:** ${!settings.seasonStartsAt ? 'not set (roster changes stay on the current tab)' : gidFromUrl(settings.sheetUrl) === null ? `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use this season's Roster Tracking tab` : gidFromUrl(settings.rosterUrl) !== null ? `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use the roster changes tab you linked` : `${discordTime(Date.parse(settings.seasonStartsAt))} (nothing switches: link a roster changes tab in step 3)`}`,
-    gidFromUrl(settings.sheetUrl) !== null
-      ? `**Registration tab:** ${settings.sheetUrl} (every sign-up is written on this tab)`
-      : `**Registration sheet:** ${settings.sheetUrl || 'the default one (REGISTRATION_SPREADSHEET_ID)'}`,
-    `**Cap:** ${settings.cap ? `${settings.cap} teams` : 'none'}`,
-    `**Review channel:** ${settings.reviewChannelId ? `<#${settings.reviewChannelId}>` : 'not set'}`,
-    `**Rules:** ${settings.rulesUrl || 'not linked'}`,
-    `**VRS standings:** ${settings.vrsUrl || 'not linked'}`,
-    `**VRS date:** ${settings.vrsDate ? `${formatLongDate(settings.vrsDate)} (teams give their VRS team as of this date)` : 'not set'}`,
-    ...(gidFromUrl(settings.sheetUrl) !== null || settings.rosterUrl ? [`**Roster changes tab:** ${settings.rosterUrl ? `${settings.rosterUrl}${gidFromUrl(settings.rosterUrl) !== null ? ' (paid teams are added here, with a ROSTER CHANGE HISTORY box)' : ' (link one tab: open it and copy the address bar, it ends in #gid=…)'}` : 'not linked (paid teams go on no roster tab)'}`] : []),
-    `**Public team list:** ${settings.teamListUrl ? `${settings.teamListUrl}${gidFromUrl(settings.teamListUrl) !== null ? ' (every team is listed on this tab once it submits)' : spreadsheetIdFromUrl(settings.teamListUrl) ? ' (the public tab is written there)' : ''}` : 'not linked (the public tab goes on the registration sheet)'}`
+    '**📅 Season & dates**',
+    `Season: **${settings.season || 'not set'}**`,
+    `Opens: ${now < opensMs(settings) ? `${discordTime(opensMs(settings))} (the Register button is off until then)` : 'right away'}`,
+    `Closes: ${settings.closesAt || settings.closesOn ? closesText(settings) : 'no end date'}`,
+    `Cap: ${settings.cap ? `${settings.cap} teams` : 'none'}`,
+    '',
+    '**💰 Payment & links**',
+    `Entry fee: ${settings.fee || 'not shown'}`,
+    `Payment link: ${settings.paymentLink ? open(settings.paymentLink, 'open') : '⚠️ not set (needed to accept teams)'}`,
+    `Rules: ${settings.rulesUrl ? open(settings.rulesUrl, 'open') : 'not linked'}`,
+    `VRS standings: ${vrs} · VRS date: ${settings.vrsDate ? formatLongDate(settings.vrsDate) : 'not set'}`,
+    '',
+    '**📄 Sheets**',
+    `Registration: ${registration}`,
+    `Public team list: ${publicList}`,
+    ...(ownTab || settings.rosterUrl ? [`Roster changes: ${roster}`] : []),
+    '',
+    '**💬 Channels**',
+    [extra.panel ? `Panel: ${extra.panel}` : null, `Review: ${settings.reviewChannelId ? `<#${settings.reviewChannelId}>` : 'not set'}`].filter(Boolean).join(' · ')
   ];
 }
 
@@ -329,7 +335,6 @@ export function setupFormValues(settings = {}, now = Date.now()) {
     cap: settings.cap ? String(settings.cap) : '',
     opens: now < opensMs(settings) ? easternInput(opensMs(settings)) : '',
     closes: closesMs(settings) > now ? easternInput(closesMs(settings)) : '',
-    seasonStarts: Date.parse(settings.seasonStartsAt || '') > now ? easternInput(Date.parse(settings.seasonStartsAt)) : '',
     sheetUrl: settings.sheetUrl || '',
     rulesUrl: settings.rulesUrl || '',
     vrsUrl: settings.vrsUrl || '',
@@ -353,7 +358,7 @@ export function setupOptionsFromForm(before = {}, typed = {}) {
 
 const SETTING_NAMES = {
   season: 'season', fee: 'fee', paymentLink: 'payment link', cap: 'cap', opensAt: 'opening time',
-  closesOn: 'close date', closesAt: 'closing time', seasonStartsAt: 'season start', sheetUrl: 'registration sheet', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link', vrsDate: 'VRS date', teamListUrl: 'public team list', rosterUrl: 'roster changes tab'
+  closesOn: 'close date', closesAt: 'closing time', sheetUrl: 'registration sheet', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link', vrsDate: 'VRS date', teamListUrl: 'public team list', rosterUrl: 'roster changes tab'
 };
 
 // "VRS team (as of Jan 5, 2027)": the team form's VRS question, with the date set during setup.
