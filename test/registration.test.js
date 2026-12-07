@@ -365,7 +365,8 @@ test('the public tab: every team once it submits, in sign-up order, nothing priv
   const blocks = publicRegistrationBlocks(all, { linkLabel: '…' });
   assert.deepEqual(blocks.map((block) => block[1][1]), ['Alpha', 'Gamma', 'Echo', 'Foxtrot'], 'waitlist, accepted and paid: not declined or withdrawn');
   const [header, team, players, starter1] = blocks[0];
-  assert.deepEqual(header, ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST']);
+  assert.deepEqual(header, ['Team #1', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST']);
+  assert.deepEqual(blocks.map((block) => block[0][0]), ['Team #1', 'Team #3', 'Team #5', 'Team #6'], 'each team number in A1');
   assert.deepEqual([team[2], team[7], team[8]], ['p2', 'Paid', '12/05/2026 12:00 PM'], "the captain by their IGN, the status and when they applied");
   assert.deepEqual(players, ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', '']);
   assert.deepEqual([starter1[0], starter1[1], starter1[5]], ['Starter 1:', 'p1', 'United States']);
@@ -554,7 +555,7 @@ test('sheet script: a new season gets its three tabs, copied from Roster Trackin
 
   // The public tab: its own headers, no history box.
   const pub = books.rnr.text(TABS.public);
-  assert.deepEqual(pub[0].slice(0, 9), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST']);
+  assert.deepEqual(pub[0].slice(0, 9), ['Team #', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST']);
   assert.ok(pub.every((row) => row.slice(9).every((cell) => cell === '')), 'nothing after I');
   assert.equal(books.rnr.getSheetByName(TABS.public).getRange(1, 11).getMergedRanges().length, 0);
 });

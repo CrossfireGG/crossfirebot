@@ -726,7 +726,7 @@ export function publicRegistrationBlock(registration, { linkLabel = '…' } = {}
   const team = r.team || {};
   const captain = (r.players || []).find((player) => player && (player.discordId && r.captainId ? player.discordId === r.captainId : discordKey(player) && discordKey(player) === discordKey({ discord: r.captainName })));
   return [
-    ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST'],
+    [`Team #${r.number === undefined || r.number === null ? '' : r.number}`, 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST'],
     ['Team Info', team.name || '', captain?.alias || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), team.vrs || '', team.logo ? sheetLink(team.logo, 'Logo') : '', statusLabel(r), formatEasternShort(r.submittedAt)],
     ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', ''],
     ...BLOCK_SLOT_LABELS.map((label, index) => {
