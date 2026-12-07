@@ -103,7 +103,7 @@ export function parseOpensAt(text, now = Date.now()) {
   return date ? easternTimeToMs(date, '00:00') : null;
 }
 
-// The settings after `/cf registration action:open`: only the options given change, "none" clears
+// The settings after the setup (or openSeason): only the options given change, "none" clears
 // one. options: { season, fee, paymentLink, opens, closes, seasonStarts, sheetUrl, cap, reviewChannelId, rulesUrl, vrsUrl,
 // vrsDate, teamListUrl }.
 export function planRegistrationSettings(existing = {}, options = {}, { now = Date.now() } = {}) {

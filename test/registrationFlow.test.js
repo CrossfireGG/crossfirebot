@@ -45,6 +45,7 @@ function makeChannel(id) {
       const message = { id: `m${++messageIds}`, payload: payloadJson(payload), replies: [] };
       message.edit = async (next) => { message.payload = { ...message.payload, ...payloadJson(next) }; return message; };
       message.reply = async (next) => { message.replies.push(next); };
+      message.delete = async () => { message.deleted = true; channel.sent = channel.sent.filter((entry) => entry !== message); };
       channel.sent.push(message);
       return message;
     },
@@ -194,7 +195,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
 
   // Staff open registration in the panel channel.
   const open = interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 8', fee: '$200 per team + $8 PayPal fee', payment_link: 'https://paypal.me/crossfire', closes: '1/15', cap: 48, review_channel: { id: 'review' } } });
-  await registration.handleCommand(open);
+  await registration.openSeason(open);
   assert.match(open.log.edits[0].content, /Crossfire Season 8\*\* registration is open/);
   // The season's three tabs are made on the registration sheet, copied from Roster Tracking.
   assert.deepEqual(sheet.seasons[0].tabs, { registrations: 'Crossfire Season 8 Registrations', public: 'Crossfire Season 8 Registrations (Public)', roster: 'Crossfire Season 8 Roster Tracking' });
@@ -353,12 +354,19 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   assert.match(stolen.shown.content, /Already on \*\*Alpha\*\*'s registration as Starter 1/);
 
   // Status, then close: the panel's button turns off.
-  const status = interaction({ user: staff, options: { action: 'status' } });
-  await registration.handleCommand(status);
-  assert.match(status.log.edits[0].embeds[0].description, /Paid \(1\)\*\*\n#1 Alpha/);
-  const close = interaction({ user: staff, options: { action: 'close' } });
-  await registration.handleCommand(close);
+  // /cf registration (no options) shows the staff panel straight away once a season is set up.
+  const command = interaction({ user: staff, member: { staff: true } });
+  await registration.handleCommand(command);
+  assert.equal(command.log.modals.length, 0, 'no form once a season is set up');
+  assert.deepEqual(buttonIds(command.log.replies[0]), ['reg_set_main', 'reg_set_more', 'reg_set_sheets', 'reg_set_post', 'reg_set_close', 'reg_set_list', 'reg_set_delete']);
+  assert.equal(command.log.replies[0].components[1].components[0].label, 'Update the panel');
+  const status = interaction({ customId: 'reg_set_list', user: staff, member: { staff: true } });
+  await registration.handleComponent(status);
+  assert.match(status.log.replies[0].embeds[0].description, /Paid \(1\)\*\*\n#1 Alpha/);
+  const close = interaction({ customId: 'reg_set_close', user: staff, member: { staff: true }, fromMessage: true });
+  await registration.handleComponent(close);
   assert.equal(panel.payload.components[0].components[0].disabled, true);
+  assert.equal(close.log.edits.at(-1).components[1].components[0].label, 'Reopen sign-ups');
   const late = interaction({ customId: 'reg_start', user: { id: '200000000000000003', username: 'late', bot: false } });
   await registration.handleComponent(late);
   assert.match(late.log.replies[0].content, /registration is closed/);
@@ -366,7 +374,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
 
 test('registration: decline with a reason, withdraw, and move back to the waitlist', async () => {
   const { registration, channels, dms } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 9', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 9', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const cap = { id: '200000000000000011', username: 'gammacap', bot: false };
   await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
   await registration.handleComponent(interaction({
@@ -410,7 +418,7 @@ test.after(async () => {
 
 test('registration: Review & submit turns on with five starters and says what to fix first', async () => {
   const { registration, channels } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 10', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 10', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const cap = { id: '200000000000000021', username: 'deltacap', bot: false };
   await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
   // The team FACEIT link is typed wrong.
@@ -443,7 +451,7 @@ test('registration: Review & submit turns on with five starters and says what to
 
 test('registration: Rules and VRS links are buttons, and the team form asks for the VRS team as of the VRS date', async () => {
   const { registration, channels } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 11', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, rules: 'https://crossfire.example/rules', vrs_standings: 'https://vrs.example/standings', vrs_date: '1/5/2027' } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 11', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, rules: 'https://crossfire.example/rules', vrs_standings: 'https://vrs.example/standings', vrs_date: '1/5/2027' } }));
   const panel = channels.panel.sent.at(-1);
   const links = (payload) => payload.components.flatMap((row) => row.components).filter((component) => component.style === 5).map((component) => [component.label, component.url]);
   assert.deepEqual(links(panel.payload), [['Rules', 'https://crossfire.example/rules'], ['VRS standings', 'https://vrs.example/standings']]);
@@ -466,7 +474,7 @@ test('registration: Rules and VRS links are buttons, and the team form asks for 
 
 test('registration: a player is two forms: who they are, then their accounts', async () => {
   const { registration, channels } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 14', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 14', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const cap = { id: '200000000000000051', username: 'etacap', bot: false };
   await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
   await registration.handleComponent(interaction({ customId: 'reg_team_new', modal: true, user: cap, text: { teamName: 'Eta', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' }, files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] } }));
@@ -533,7 +541,7 @@ test('registration: a player is two forms: who they are, then their accounts', a
 
 test('registration: the logo must be a PNG, at least 500 × 500, with a transparent background', async () => {
   const { registration, channels, sheet } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 13', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 13', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const panel = channels.panel.sent.at(-1);
   assert.match(panel.payload.embeds[0].fields[0].value, /logo \(PNG, at least 500 × 500 pixels, transparent background\)/);
   const cap = { id: '200000000000000041', username: 'zetacap', bot: false };
@@ -579,7 +587,7 @@ test('registration: the logo must be a PNG, at least 500 × 500, with a transpar
 
 test('registration: a player not in the Discord yet is added by username and gets their roles when they join', async () => {
   const { registration, channels, sheet, members, participant, roleCache, absent, join } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 19', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 19', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const cap = { id: '200000000000000081', username: 'iotacap', bot: false };
   join(cap);
   await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
@@ -626,7 +634,7 @@ test('registration: a player not in the Discord yet is added by username and get
 
 test('registration: the captain is typed by username, who can join the Discord later, and the card says who submitted', async () => {
   const { registration, channels, dms, members, role, roleCache, join } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 20', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 20', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const manager = { id: '200000000000000091', username: 'kappamanager', bot: false };
   join(manager);
   await registration.handleComponent(interaction({ customId: 'reg_start', user: manager }));
@@ -670,14 +678,77 @@ test('registration: the captain is typed by username, who can join the Discord l
   assert.ok(members.has(joined.id));
 });
 
+test('registration: staff delete the season from the setup panel', async () => {
+  const { registration, channels, config } = setup();
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 21', fee: '$200', payment_link: 'https://paypal.me/cf', closes: '1/15', review_channel: { id: 'review' } } }));
+  const panel = channels.panel.sent.at(-1);
+  // One team submits; another captain leaves a form unfinished.
+  const cap = { id: '200000000000000021', username: 'deltacap', bot: false };
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
+  await registration.handleComponent(interaction({
+    customId: 'reg_team_new', modal: true, user: cap,
+    text: { teamName: 'Delta', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'Delta' },
+    files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] }
+  }));
+  for (let n = 21; n <= 25; n += 1) await addPlayer(registration, n - 21, n, { by: cap });
+  await registration.handleComponent(interaction({ customId: 'reg_final', modal: true, user: cap, text: { contactEmail: 'd@example.com', paypalEmail: 'd@example.com' }, checks: { agree: ['rules', 'fee'] } }));
+  const [saved] = await store.listRegistrations({ season: 'Crossfire Season 21' });
+  const card = channels.review.sent.find((message) => message.id === saved.reviewMessageId);
+  const unfinished = { id: '200000000000000022', username: 'halfway', bot: false };
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: unfinished }));
+  assert.ok(await store.getRegistrationDraft(unfinished.id));
+
+  // /cf registration -> Delete season -> a confirm that says what goes and what stays.
+  const by = { user: staff, member: { staff: true } };
+  const command = interaction(by);
+  await registration.handleCommand(command);
+  assert.ok(buttonIds(command.log.replies[0]).includes('reg_set_delete'));
+  const ask = interaction({ ...by, customId: 'reg_set_delete', fromMessage: true });
+  await registration.handleComponent(ask);
+  const confirm = ask.log.edits.at(-1);
+  assert.equal(confirm.embeds[0].title, '🗑️ Delete Crossfire Season 21?');
+  assert.match(confirm.embeds[0].description, /all 1 sign-up and their review cards are deleted/);
+  assert.match(confirm.embeds[0].description, /can't be undone/);
+  assert.deepEqual(buttonIds(confirm), ['reg_set_delyes', 'reg_set_delno']);
+  assert.equal(panel.deleted, undefined, 'nothing happens before Yes');
+
+  // Keep it: back to the panel.
+  const keep = interaction({ ...by, customId: 'reg_set_delno', fromMessage: true });
+  await registration.handleComponent(keep);
+  assert.equal(keep.log.edits.at(-1).embeds[0].title, '📝 Registration setup');
+
+  // Yes: the panel, the card, the sign-up and the unfinished form are gone; fee and links are kept.
+  const yes = interaction({ ...by, customId: 'reg_set_delyes', fromMessage: true });
+  await registration.handleComponent(yes);
+  assert.match(yes.log.edits.at(-1).content, /^🗑️ \*\*Crossfire Season 21\*\* is deleted: the Register panel, 1 sign-up and their review cards and its dates are gone\./);
+  assert.deepEqual(yes.log.edits.at(-1).components, []);
+  assert.equal(panel.deleted, true);
+  assert.equal(card.deleted, true);
+  assert.deepEqual(await store.listRegistrations({ season: 'Crossfire Season 21' }), []);
+  assert.equal(await store.getRegistrationDraft(unfinished.id), null);
+  const after = await store.getRegistrationSettings();
+  assert.deepEqual([after.season, after.open, after.closesOn ?? null, after.panelMessageId], [null, false, null, null]);
+  assert.deepEqual([after.fee, after.paymentLink, after.reviewChannelId], ['$200', 'https://paypal.me/cf', 'review']);
+  assert.equal(config.rosterSheetName, 'Roster Tracking');
+
+  // Next /cf registration starts at step 1, with the kept settings filled in.
+  const next = interaction(by);
+  await registration.handleCommand(next);
+  assert.equal(next.log.modals[0].title, 'Step 1 of 3: Season & dates');
+  assert.equal(next.log.modals[0].components[0].component.value ?? '', '');
+  // A new season under the same name starts at #1 again.
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 21' } }));
+  assert.match(channels.panel.sent.at(-1).payload.embeds[0].description, /Entry is \*\*\$200\*\*/);
+});
+
 test('registration: the rules link starts as CROSSFIRE_RULES_URL', async () => {
   const { registration, channels } = setup();
   const created = createRegistration({ client: { channels: { fetch: async (id) => channels[id] || null } }, config: { rulesUrl: 'https://crossfire.example/default-rules' }, scheduleSheet: { mode: 'log-only' }, isStaff: () => true, now: () => NOW });
   await store.saveRegistrationSettings({ rulesUrl: undefined }); // as if no season was ever opened
-  await created.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 12', review_channel: { id: 'review' } } }));
+  await created.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 12', review_channel: { id: 'review' } } }));
   assert.equal((await store.getRegistrationSettings()).rulesUrl, 'https://crossfire.example/default-rules');
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', rules: 'none' } }));
-  await created.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open' } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', rules: 'none' } }));
+  await created.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open' } }));
   assert.equal((await store.getRegistrationSettings()).rulesUrl, '', 'cleared stays cleared');
 });
 
@@ -685,7 +756,7 @@ test('registration: the public team list sheet gets the public tab and a Registe
   const { registration, channels, sheet } = setup();
   const list = 'https://docs.google.com/spreadsheets/d/1PublicTeamListSheet000000000000/edit';
   const open = interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 18', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, team_list: list } });
-  await registration.handleCommand(open);
+  await registration.openSeason(open);
   assert.equal(sheet.seasons.at(-1).publicSpreadsheetId, '1PublicTeamListSheet000000000000', 'the public tab is made there');
   assert.equal(sheet.seasons.at(-1).spreadsheetId, 'sheet', 'the private tabs stay on the registration sheet');
   assert.match(open.log.edits[0].content, /\*\*Public team list:\*\* https:\/\/docs\.google\.com\/spreadsheets\/d\/1PublicTeamListSheet000000000000\/edit \(the public tab is written there\)/);
@@ -693,7 +764,7 @@ test('registration: the public team list sheet gets the public tab and a Registe
   const links = panel.payload.components[0].components.filter((component) => component.style === 5).map((component) => [component.label, component.url]);
   assert.deepEqual(links.at(-1), ['Registered teams', list]);
   // A "Publish to web" link is only a button; the public tab stays on the registration sheet.
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', team_list: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vPublished/pubhtml' } }));
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', team_list: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vPublished/pubhtml' } }));
   assert.equal(sheet.seasons.at(-1).publicSpreadsheetId, 'sheet');
   await store.saveRegistrationSettings({ teamListUrl: '' });
 });
@@ -704,7 +775,7 @@ test('registration: posted before it opens, the Register button turns on at the 
   const opensAt = Date.parse('2026-12-08T00:00:00Z'); // Dec 7, 7 PM ET
   const unix = opensAt / 1000;
   const open = interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 15', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, opens: '12/7 7pm', closes: '1/15' } });
-  await registration.handleCommand(open);
+  await registration.openSeason(open);
   const reply = open.log.edits.at(-1).content;
   assert.ok(reply.startsWith(`🗓️ **Crossfire Season 15** registration opens <t:${unix}:F> (<t:${unix}:R>). The panel is posted here: teams can see it now, and its Register button turns on by itself at that time.`), reply);
   assert.ok(reply.includes(`**Opens:** <t:${unix}:F> (<t:${unix}:R>); the Register button is off until then`));
@@ -721,9 +792,10 @@ test('registration: posted before it opens, the Register button turns on at the 
   assert.equal(early.log.replies[0].content, `Crossfire Season 15 registration opens <t:${unix}:F> (<t:${unix}:R>).`);
   assert.equal(early.log.modals.length, 0);
 
-  const status = interaction({ user: staff, options: { action: 'status' } });
-  await registration.handleCommand(status);
-  assert.ok(status.log.edits[0].embeds[0].description.startsWith(`**Crossfire Season 15** · not open yet: opens <t:${unix}:F>`));
+  await registration.handleCommand(interaction({ user: staff, member: { staff: true } }));
+  const status = interaction({ customId: 'reg_set_list', user: staff, member: { staff: true } });
+  await registration.handleComponent(status);
+  assert.ok(status.log.replies[0].embeds[0].description.startsWith(`**Crossfire Season 15** · not open yet: opens <t:${unix}:F>`));
 
   // The once-a-minute check: still off a minute before, on at the time.
   clock = opensAt - 60_000;
@@ -746,8 +818,8 @@ test('registration: posted before it opens, the Register button turns on at the 
   // Staff can open it straight away instead.
   clock = NOW;
   const now = interaction({ user: staff, channel: channels.panel, options: { action: 'open', opens: '12/7 7pm' } });
-  await registration.handleCommand(now);
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', opens: 'now' } }));
+  await registration.openSeason(now);
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', opens: 'now' } }));
   assert.equal((await store.getRegistrationSettings()).opensAt, null);
   assert.deepEqual([button().disabled, button().label], [false, 'Register Your Team']);
 });
@@ -858,7 +930,7 @@ test('registration: staff set it up in three steps, then Post', async () => {
   assert.match(panel.payload.embeds[0].description, /Entry is \*\*\$200 per team\*\*\..*Spots are limited to \*\*32 teams\*\*/s);
   assert.match(panel.payload.embeds[0].description, /Registration closes \*\*Jan 15, 2027, 6:00 PM ET\*\*/);
   assert.match(shown.embeds[0].description, /\*\*Live now:\*\* Crossfire Season 16 · opens <t:\d+:F>.* · panel in <#signups>/);
-  assert.deepEqual(ids(shown)[1], ['reg_set_post', 'reg_set_close', 'reg_set_list']);
+  assert.deepEqual(ids(shown)[1], ['reg_set_post', 'reg_set_close', 'reg_set_list', 'reg_set_delete']);
   assert.equal(shown.components[1].components[0].label, 'Update the panel');
   assert.equal((await store.getRegistrationSettings()).spreadsheetId, '1RnR2027RnR2027RnR2027RnR2027xyz', 'the sheet picked is kept');
 
@@ -876,7 +948,13 @@ test('registration: staff set it up in three steps, then Post', async () => {
   await click({ customId: 'reg_set_close' });
   assert.match(shown.content, /^🔒 \*\*Crossfire Season 16\*\* registration is closed/);
   assert.equal(panel.payload.components[0].components[0].disabled, true);
-  assert.equal(shown.components[1].components[0].label, 'Post the panel');
+  assert.equal(shown.components[1].components[0].label, 'Reopen sign-ups');
+  // Reopen: the same message, its button back on (still before the opening time, so it waits for it).
+  await click({ customId: 'reg_set_post' });
+  assert.equal(channels.signups.sent.length, 1);
+  assert.equal((await store.getRegistrationSettings()).open, true);
+  assert.equal(shown.components[1].components[0].label, 'Update the panel');
+  await click({ customId: 'reg_set_close' });
 
   // Only staff, and only with a setup open.
   const outsider = interaction({ customId: 'reg_set_post', user: captain });

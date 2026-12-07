@@ -782,8 +782,8 @@ function seasonOptions() {
 // post it once a season with /cf registration, and nobody else ever runs a command.
 async function postRegisterMessage() {
   const staff = PEOPLE.find((person) => person.staff);
-  label = 'Posted by staff once for the season with /cf registration action:open';
-  await run(makeInteraction({ kind: 'command', who: staff.id, options: seasonOptions(), channelId: CHANNELS[0].id }), (it) => bot.handleCommand(it));
+  label = 'Posted by staff once for the season with /cf registration';
+  await run(makeInteraction({ kind: 'command', who: staff.id, options: seasonOptions(), channelId: CHANNELS[0].id }), (it) => bot.openSeason(it));
   ephemerals = [];
   for (const message of messages) message.seq = -1;
   for (const call of sheetCalls) call.seq = -1;
@@ -877,16 +877,13 @@ const actions = {
   // /cf registration (staff only: Discord hides /cf from everyone else).
   async command(body) {
     const person = personFor(body.as);
-    const options = body.options || {};
     const channel = CHANNELS.find((entry) => entry.key === body.channel) || CHANNELS[0];
-    const given = Object.entries(options).filter(([, value]) => value !== '' && value !== null && value !== undefined)
-      .map(([key, value]) => `${key}:${key === 'review_channel' ? `#${CHANNELS.find((entry) => entry.id === value)?.name}` : value}`);
-    label = `${person.name} ran /cf registration ${given.join(' ')} in #${channel.name}`;
+    label = `${person.name} ran /cf registration in #${channel.name}`;
     if (!person.staff) {
       ephemerals.push({ id: nextId('e'), userId: person.id, channelId: channel.id, payload: { content: 'Only staff can use /cf. (In Discord, players do not see the command at all.)' }, at: Date.now(), edits: 0, seq, label, dismissed: false });
       return;
     }
-    const interaction = makeInteraction({ kind: 'command', who: person.id, options, channelId: channel.id });
+    const interaction = makeInteraction({ kind: 'command', who: person.id, channelId: channel.id });
     await run(interaction, (it) => bot.handleCommand(it));
   },
   // A button or menu on a channel message or on an "only you can see this" reply.
@@ -1012,7 +1009,6 @@ async function view() {
   return {
     seq,
     clock: Date.now(),
-    seasonDefaults: seasonOptions(),
     people: PEOPLE.map((person) => ({
       id: person.id,
       key: person.key,

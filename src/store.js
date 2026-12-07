@@ -1132,6 +1132,20 @@ export async function updateRegistration(id, change) {
   });
 }
 
+// Deletes a season's sign-ups, the captains' unfinished forms for it and its #1, #2, ... count.
+// -> the deleted registrations.
+export async function deleteRegistrationSeason(season) {
+  return mutateDb((db) => {
+    const removed = Object.values(db.registrations || {}).filter((entry) => entry.season === season);
+    for (const entry of removed) delete db.registrations[entry.id];
+    for (const [userId, draft] of Object.entries(db.registrationDrafts || {})) {
+      if (draft?.season === season) delete db.registrationDrafts[userId];
+    }
+    if (db.counters) delete db.counters[`registration:${season}`];
+    return structuredClone(removed);
+  });
+}
+
 export async function listRegistrations({ season = null } = {}) {
   return Object.values((await snapshot()).registrations || {}).filter((entry) => !season || entry.season === season);
 }

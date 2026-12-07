@@ -126,29 +126,8 @@
 
   <details class="guide" id="staffCommand">
   <summary>Staff only: /cf registration</summary>
-  <p class="note">Captains never use a command. Staff run this once a season to post the registration message (done for you above), and later to change it, close sign-ups or list them. Click as Morgan to use it. Left on <b>setup</b> (what staff normally do), it's <code>/cf registration</code> with nothing typed: a 3-step setup with buttons (1. Season &amp; dates, 2. Payment &amp; links, 3. Sheets &amp; channels), then Post. <b>open</b> is the shortcut that types every option in one line instead.</p>
-  <div class="pair">
-    <div><label>action</label><select id="cfAction"><option value="setup">setup: 3 steps with buttons</option><option value="open">open: type it all in one line</option><option value="close">close</option><option value="status">status</option></select></div>
-    <div><label>run it in</label><select id="cfChannel"></select></div>
-  </div>
-  <div id="openFields">
-    <label>season</label><input type="text" id="o_season">
-    <label>fee</label><input type="text" id="o_fee">
-    <label>payment_link</label><input type="text" id="o_payment_link">
-    <div class="pair">
-      <div><label>opens</label><input type="text" id="o_opens" placeholder="e.g. 1/5 7pm"></div>
-      <div><label>closes</label><input type="text" id="o_closes" placeholder="e.g. 1/15 11:59pm"></div>
-    </div>
-    <label>season_starts</label><input type="text" id="o_season_starts" placeholder="e.g. 1/20 (roster changes switch tabs then)">
-    <label>cap</label><input type="number" id="o_cap" min="0">
-    <label>review_channel</label><select id="o_review_channel"></select>
-    <label>rules</label><input type="text" id="o_rules">
-    <label>vrs_standings</label><input type="text" id="o_vrs_standings">
-    <label>vrs_date</label><input type="text" id="o_vrs_date" placeholder="e.g. 1/5">
-    <label>team_list</label><input type="text" id="o_team_list" placeholder="public team list sheet link">
-    <label>sheet</label><input type="text" id="o_sheet" placeholder="registration sheet link (blank = 2027 RnR)">
-    <p class="note" style="margin-top:6px">Empty boxes are left out, like options you don't add in Discord. Type <code>none</code> to clear one.</p>
-  </div>
+  <p class="note">Captains never use a command. Staff type <code>/cf registration</code> and press Enter (it has no options). The first time ever, step 1 of the setup pops up. Once a season is set up (it is here), it shows the staff panel: a button per step (1. Season &amp; dates, 2. Payment &amp; links, 3. Sheets &amp; channels), <b>Update the panel</b>, <b>Close sign-ups</b> / <b>Reopen sign-ups</b>, <b>See sign-ups</b>, <b>Delete season</b>. Click as Morgan to use it.</p>
+  <label>run it in</label><select id="cfChannel"></select>
   <button class="primary" id="cfRun" style="width:100%;margin-top:6px">Run /cf registration</button>
   </details>
 
@@ -351,8 +330,6 @@ function act(body) {
 function setUp() {
   $('as').innerHTML = state.people.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name + ' · ' + p.note) + '</option>'; }).join('');
   $('cfChannel').innerHTML = state.channels.map(function (c) { return '<option value="' + esc(c.key) + '">#' + esc(c.name) + '</option>'; }).join('');
-  $('o_review_channel').innerHTML = '<option value="">(leave out)</option>' + state.channels.map(function (c) { return '<option value="' + esc(c.id) + '">#' + esc(c.name) + '</option>'; }).join('');
-  fillCommand();
   // You start as a captain; staff are a switch away.
   $('as').value = (state.people.find(function (p) { return p.key === 'alex'; }) || state.people[0]).id;
   // A link can pick who you are and the tab: #as=alex&tab=review (or tab=dms, drive, log, sheet:<tab name>).
@@ -375,17 +352,6 @@ function setUp() {
   document.querySelectorAll('[data-dm]').forEach(function (box) {
     box.onchange = function () { var change = {}; change[box.dataset.dm] = box.checked; act({ action: 'trouble', dmsClosed: change }); };
   });
-  syncForm();
-}
-
-// The same answers the simulator used to set up the season.
-function fillCommand() {
-  var d = state.seasonDefaults;
-  ['season', 'fee', 'payment_link', 'opens', 'closes', 'season_starts', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list', 'sheet'].forEach(function (name) { $('o_' + name).value = d[name] == null ? '' : d[name]; });
-}
-
-function syncForm() {
-  $('openFields').style.display = $('cfAction').value === 'open' ? '' : 'none';
 }
 
 function sidebar() {
@@ -645,7 +611,7 @@ function render() {
       .concat(state.ephemerals.filter(function (e) { return mine(e) && e.channelId === channel.id; }).map(function (m) { return { m: m, eph: true }; }))
       .sort(function (a, b) { return a.m.at - b.m.at || Number(a.m.id.slice(1)) - Number(b.m.id.slice(1)); });
     if (!list.length) {
-      var hints = { register: 'No registration message here. Staff post it with /cf registration action:open (under Staff only in the sidebar).', 'registrations-review': 'Sign-up cards land here once a team submits (when this is the review channel).', 'staff-chat': 'Nothing here. Try running /cf registration here, or picking it as the review channel.' };
+      var hints = { register: 'No registration message here. Staff post it with /cf registration (under Staff only in the sidebar).', 'registrations-review': 'Sign-up cards land here once a team submits (when this is the review channel).', 'staff-chat': 'Nothing here. Try running /cf registration here, or picking it as the review channel.' };
       view.innerHTML = '<p class="empty">' + esc(hints[channel.name] || 'Nothing here yet.') + '</p>';
       return;
     }
@@ -689,19 +655,9 @@ function render() {
 }
 
 $('as').onchange = function () { modalToken = null; lastKey = ''; render(); };
-$('cfAction').onchange = syncForm;
 $('cfRun').onclick = function () {
-  var action = $('cfAction').value;
-  // Setup is /cf registration with nothing after it.
-  var options = action === 'setup' ? {} : { action: action };
-  if (action === 'open') {
-    ['season', 'fee', 'payment_link', 'opens', 'closes', 'season_starts', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list', 'sheet'].forEach(function (name) {
-      var value = $('o_' + name).value.trim();
-      if (value) options[name] = value;
-    });
-  }
   var channelKey = $('cfChannel').value;
-  act({ action: 'command', as: me().id, channel: channelKey, options: options }).then(function () { if (!notice) { tab = channelKey; lastKey = ''; render(); } });
+  act({ action: 'command', as: me().id, channel: channelKey }).then(function () { if (!notice) { tab = channelKey; lastKey = ''; render(); } });
 };
 document.querySelectorAll('[data-skip]').forEach(function (b) { b.onclick = function () { act({ action: 'skip', ms: Number(b.dataset.skip) }); }; });
 $('sheetMode').onchange = function () { act({ action: 'trouble', sheetMode: $('sheetMode').value }); };
@@ -709,7 +665,7 @@ $('sheetMode').onchange = function () { act({ action: 'trouble', sheetMode: $('s
 $('reset').onclick = function () {
   if (!confirm('Wipe every registration, message, DM, sheet change and logo, and start over?')) return;
   tab = 'register';
-  act({ action: 'reset' }).then(function () { fillCommand(); });
+  act({ action: 'reset' });
 };
 api();
 // Keep the page in step if the simulator restarts, without disturbing an open form.

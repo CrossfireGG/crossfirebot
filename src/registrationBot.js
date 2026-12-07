@@ -1,6 +1,6 @@
 // Team registration in Discord (the rules, sheet rows and texts are in registration.js):
 //   the panel      a message in the register channel (staff post it once a season with
-//                  `/cf registration action:open`); its "Register Your Team" button opens the form.
+//                  `/cf registration`); its "Register Your Team" button opens the form.
 //   the form       private to the captain, saved as they go (they can close it and come back):
 //                  team details (with the logo upload) pop up first, then one form per player,
 //                  then the emails and the two agreements. Submitting puts the team on the waitlist.
@@ -87,6 +87,7 @@ import {
 import {
   appendAuditLog,
   createRegistrationRecord,
+  deleteRegistrationSeason,
   getRegistration,
   getRegistrationDraft,
   getRegistrationSettings,
@@ -1043,7 +1044,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     if (await staffDenied(interaction)) return;
     const settings = await getRegistrationSettings();
     if (action === 'accept' && !settings.paymentLink) {
-      await interaction.reply({ content: 'Set the payment link first: `/cf registration action:open payment_link:<link>`. Accepting a team DMs it to the captain.', ephemeral: true });
+      await interaction.reply({ content: 'Set the payment link first: `/cf registration`, then **2. Payment & links**. Accepting a team DMs it to the captain.', ephemeral: true });
       return;
     }
     await interaction.deferUpdate();
@@ -1186,7 +1187,9 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     };
   }
 
-  // The options typed with /cf registration (the ones left out are null).
+  // Settings as named options (the ones left out are null). /cf registration has no options in
+  // Discord any more (everything is set in the setup); openSeason takes them for the tests and the
+  // simulator, which post a season in one go.
   function commandOptions(interaction) {
     return {
       season: interaction.options.getString('season'),
@@ -1205,14 +1208,14 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     };
   }
 
-  async function openRegistration(interaction) {
+  async function openSeason(interaction) {
     await interaction.deferReply({ ephemeral: true });
     const result = await applyOpen({ userId: interaction.user.id, options: commandOptions(interaction), channel: interaction.channel, here: true });
     await interaction.editReply(result.text);
   }
 
   // Saves the settings (only the options given change), posts the panel in `channel` (or updates
-  // it there, or moves it there) and makes the season's sheet tabs. Used by `action:open` and by
+  // it there, or moves it there) and makes the season's sheet tabs. Used by openSeason and by
   // the setup panel's Post button (fromSetup). -> { ok, text: the reply for staff }.
   async function applyOpen({ userId, options, channel, here = false, fromSetup = false }) {
     const existing = await getRegistrationSettings();
@@ -1288,11 +1291,6 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       : `📄 The season's tabs are on the registration sheet: ${names.map((name) => `"${name}"`).join(', ')}.`;
   }
 
-  async function closeRegistration(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-    await interaction.editReply(await applyClose(interaction.user.id));
-  }
-
   async function applyClose(userId) {
     const existing = await getRegistrationSettings();
     if (!existing.season || !existing.open) return "Registration isn't open.";
@@ -1300,12 +1298,48 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     armOpenTimer(settings);
     await refreshPanel(settings);
     await appendAuditLog({ type: 'registration_closed', actorId: userId, season: settings.season }).catch(() => null);
-    return `🔒 **${settings.season}** registration is closed: the panel's button is off. Staff can still accept, decline and mark teams paid. To open it again, run \`/cf registration\` and press **Post the panel**.`;
+    return `🔒 **${settings.season}** registration is closed: the panel's button is off. Staff can still accept, decline and mark teams paid. To open it again, press **Reopen sign-ups** (or run \`/cf registration\`).`;
   }
 
-  async function showStatus(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-    await interaction.editReply(await signUpsPayload());
+  // Delete season (setup panel, after a confirm): takes the season away as if it was never made.
+  // Gone: the Register panel message, every sign-up and its review card, the captains' unfinished
+  // forms, the season's name, dates and #1, #2, ... count; roster changes go back to the usual tab
+  // if the season had switched them. Kept: the fee, links, channels and sheet (for the next season),
+  // the sheet tabs (staff delete those in the sheet) and roles already given.
+  async function deleteSeasonSummary() {
+    const settings = await getRegistrationSettings();
+    const all = await listRegistrations({ season: settings.season });
+    const paid = all.filter((entry) => entry.status === 'paid').length;
+    return { settings, count: all.length, paid };
+  }
+
+  async function applyDelete(userId) {
+    const settings = await getRegistrationSettings();
+    const season = settings.season;
+    if (!season) return 'There is no season to delete.';
+    const panel = await fetchMessage(settings.panelChannelId, settings.panelMessageId);
+    await panel?.delete?.().catch(() => null);
+    const removed = await deleteRegistrationSeason(season);
+    for (const entry of removed) {
+      const card = await fetchMessage(entry.reviewChannelId, entry.reviewMessageId);
+      await card?.delete?.().catch(() => null);
+    }
+    const switched = settings.rosterTab?.season === season;
+    const saved = await saveRegistrationSettings({
+      season: null, open: false, opensAt: null, closesAt: null, closesOn: null, seasonStartsAt: null, vrsDate: null,
+      panelMessageId: null, openedBy: null, openedAt: null, closedBy: null, closedAt: null,
+      ...(switched ? { rosterTab: null } : {})
+    });
+    if (switched) useRosterTab(null);
+    armOpenTimer(saved);
+    shownState = null;
+    await appendAuditLog({ type: 'registration_season_deleted', actorId: userId, season, registrations: removed.length }).catch(() => null);
+    const tabs = seasonTabNames(season);
+    return [
+      `🗑️ **${season}** is deleted: the Register panel${removed.length ? `, ${removed.length} sign-up${removed.length === 1 ? '' : 's'} and their review cards` : ''} and its dates are gone.${switched ? ` Roster changes are back on ${rosterTabName()}.` : ''}`,
+      `Kept: the fee, links, channels and registration sheet, for the next season. The sheet tabs ("${tabs.registrations}", "${tabs.public}", "${tabs.roster}") are still on the sheet: delete them there if you don't want them. Roles already given stay.`,
+      'Run `/cf registration` to set up a season.'
+    ].join('\n');
   }
 
   // Every sign-up of the season by status, with links to the review cards.
@@ -1347,11 +1381,18 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   const setups = new Map(); // userId -> { options, channelId, commandChannelId, step }
   const STEP_KINDS = ['reg_set_main', 'reg_set_more', 'reg_set_sheets'];
 
+  // /cf registration (no options). The first time ever, step 1 pops up. Once a season is set up,
+  // the setup panel shows straight away with every button: a step to change, Update the panel,
+  // Close / Reopen sign-ups and See sign-ups.
   async function showSetup(interaction) {
-    // Options typed with the command start the setup off.
-    const typed = Object.fromEntries(Object.entries(commandOptions(interaction)).filter(([, value]) => value != null));
-    setups.set(interaction.user.id, { options: typed, channelId: null, commandChannelId: interaction.channelId || interaction.channel?.id || null, step: 0 });
-    await interaction.showModal(await setupModal(interaction.user.id, 'reg_set_main'));
+    const existing = await getRegistrationSettings();
+    const firstTime = !existing.season;
+    setups.set(interaction.user.id, { options: {}, channelId: null, commandChannelId: interaction.channelId || interaction.channel?.id || null, step: firstTime ? 0 : STEP_KINDS.length });
+    if (firstTime) {
+      await interaction.showModal(await setupModal(interaction.user.id, 'reg_set_main'));
+      return;
+    }
+    await interaction.reply({ ...(await setupPayload(interaction.user.id)), ephemeral: true });
   }
 
   // Where the Register panel goes: the channel picked in step 3, else where it is, else where the
@@ -1396,8 +1437,9 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     const targetId = await panelTarget(setup);
     const live = registrationState(existing, now());
     const samePlace = Boolean(existing.panelMessageId) && targetId === existing.panelChannelId;
-    const postLabel = existing.open && samePlace ? 'Update the panel' : existing.open && existing.panelMessageId ? 'Move the panel there' : 'Post the panel';
     const changes = settingsChanges(before, preview);
+    const reopen = Boolean(existing.season) && !existing.open && samePlace && !changes.includes('season');
+    const postLabel = existing.open && samePlace ? 'Update the panel' : existing.open && existing.panelMessageId ? 'Move the panel there' : reopen ? 'Reopen sign-ups' : 'Post the panel';
     if (existing.panelMessageId && targetId !== existing.panelChannelId) changes.push('panel channel');
     const done = setup.step >= STEP_KINDS.length;
     // Until step 3, the review channel isn't asked yet, so it isn't a problem yet.
@@ -1432,7 +1474,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
           button('reg_set_post', postLabel, ButtonStyle.Success, { disabled: !plan.ok || !targetId }),
           ...(existing.open ? [button('reg_set_close', 'Close sign-ups', ButtonStyle.Danger)] : []),
           button('reg_set_list', 'See sign-ups'),
-          ...(changes.length ? [button('reg_set_undo', 'Undo changes')] : [])
+          ...(changes.length ? [button('reg_set_undo', 'Undo changes')] : []),
+          ...(existing.season ? [button('reg_set_delete', 'Delete season', ButtonStyle.Danger, { emoji: '🗑️' })] : [])
         )
       ]
       : [row(
@@ -1538,6 +1581,35 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       setup.channelId = null;
     } else if (kind === 'reg_set_close') {
       notice = await applyClose(userId);
+    } else if (kind === 'reg_set_delete') {
+      const { settings, count, paid } = await deleteSeasonSummary();
+      if (!settings.season) notice = 'There is no season to delete.';
+      else {
+        await interaction.editReply({
+          content: '',
+          embeds: [new EmbedBuilder().setTitle(`🗑️ Delete ${settings.season}?`).setColor(0xed4245).setDescription([
+            'This takes the season away as if it was never made:',
+            `• the Register panel${settings.panelChannelId ? ` in <#${settings.panelChannelId}>` : ''} is deleted`,
+            `• ${count ? `all ${count} sign-up${count === 1 ? '' : 's'}${paid ? ` (**${paid} paid**)` : ''} and their review cards are deleted` : 'no teams have signed up'}`,
+            "• captains' unfinished forms, the season's name and dates are cleared",
+            '',
+            "Kept: the fee, links, channels and registration sheet. The season's sheet tabs and any roles already given are not touched.",
+            '',
+            "**This can't be undone.**"
+          ].join('\n'))],
+          components: [row(
+            button('reg_set_delyes', `Yes, delete ${settings.season}`.slice(0, 80), ButtonStyle.Danger),
+            button('reg_set_delno', 'Keep it')
+          )],
+          allowedMentions: noPings
+        });
+        return;
+      }
+    } else if (kind === 'reg_set_delyes') {
+      const text = await applyDelete(userId);
+      setups.delete(userId);
+      await interaction.editReply({ content: text, embeds: [], components: [], allowedMentions: noPings });
+      return;
     } else if (kind === 'reg_set_post') {
       const targetId = await panelTarget(setup);
       const channel = targetId ? await client.channels.fetch(targetId).catch(() => null) : null;
@@ -1552,11 +1624,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   }
 
   async function handleCommand(interaction) {
-    const action = interaction.options.getString('action') || 'setup';
-    if (action === 'close') return closeRegistration(interaction);
-    if (action === 'status') return showStatus(interaction);
-    if (action === 'setup') return showSetup(interaction);
-    return openRegistration(interaction);
+    return showSetup(interaction);
   }
 
   async function handleComponent(interaction) {
@@ -1591,5 +1659,5 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     }
   }
 
-  return { handleCommand, handleComponent, memberJoined, refreshPanel, tick, start };
+  return { handleCommand, handleComponent, memberJoined, refreshPanel, tick, start, openSeason };
 }

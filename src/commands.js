@@ -239,26 +239,7 @@ export const commands = [
     .addSubcommand((subcommand) =>
       subcommand
         .setName('registration')
-        .setDescription('Team registration: fill in one form, pick the channels, post the Register panel')
-        .addStringOption((option) => option.setName('action').setDescription('Leave out for the setup form (then pick channels and Post)').setRequired(false).addChoices(
-          { name: 'setup (one form, then Post; only you see it)', value: 'setup' },
-          { name: 'open or update (posts the Register panel in this channel)', value: 'open' },
-          { name: 'close (the Register button turns off)', value: 'close' },
-          { name: 'status (the sign-ups so far)', value: 'status' }
-        ))
-        .addStringOption((option) => option.setName('season').setDescription('Season name, e.g. Crossfire Season 8 (kept until you change it)').setRequired(false).setMaxLength(60))
-        .addStringOption((option) => option.setName('fee').setDescription('Entry fee as teams see it, e.g. $200 per team + $8 PayPal fee (none to clear)').setRequired(false).setMaxLength(100))
-        .addStringOption((option) => option.setName('payment_link').setDescription('Payment link DMed to each team when it is accepted (none to clear)').setRequired(false).setMaxLength(300))
-        .addStringOption((option) => option.setName('opens').setDescription('When sign-ups start, Eastern, e.g. 1/5 7pm (now = right away). The button is off until then').setRequired(false).setMaxLength(60))
-        .addStringOption((option) => option.setName('closes').setDescription('When sign-ups stop, Eastern, e.g. 1/15 11:59pm, or 1/15 for the end of that day (none = no end)').setRequired(false).setMaxLength(60))
-        .addStringOption((option) => option.setName('season_starts').setDescription('When the season starts, Eastern, e.g. 1/20 7pm: roster changes then use its Roster Tracking tab').setRequired(false).setMaxLength(60))
-        .addStringOption((option) => option.setName('sheet').setDescription('Registration Google Sheet link, where the season tabs go (none = the default)').setRequired(false).setMaxLength(300))
-        .addIntegerOption((option) => option.setName('cap').setDescription('How many teams (0 = no cap); the panel shows Teams paid: X/cap').setRequired(false).setMinValue(0).setMaxValue(512))
-        .addChannelOption((option) => option.setName('review_channel').setDescription('Where staff review sign-ups: Accept, Decline, Mark paid (kept until you change it)').setRequired(false).addChannelTypes(ChannelType.GuildText))
-        .addStringOption((option) => option.setName('rules').setDescription('Rules link shown on the panel and the form (none to clear)').setRequired(false).setMaxLength(300))
-        .addStringOption((option) => option.setName('vrs_standings').setDescription('VRS standings link for the VRS team question (none to clear)').setRequired(false).setMaxLength(300))
-        .addStringOption((option) => option.setName('vrs_date').setDescription('Teams give their VRS team as of this date, e.g. 1/5 (none to clear)').setRequired(false).setMaxLength(30))
-        .addStringOption((option) => option.setName('team_list').setDescription('Public team list Google Sheet: a button on the panel; the public tab goes there (none to clear)').setRequired(false).setMaxLength(300))
+        .setDescription('Team registration: set it up in 3 steps, post the Register panel, close it, see sign-ups')
     )
     .addSubcommand((subcommand) =>
       subcommand
