@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 import {
+  SHEET_LOOK,
   agreementOptions,
   birthDateText,
   buildRegistration,
@@ -648,7 +649,7 @@ test('sheet script: tabs staff made, linked by their gid, are used as they are',
   const signUp = (number, name, status) => ({ ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: `reg${number}`, number, status });
   const sync = (registration, all) => {
     const block = registrationBlock(registration);
-    return call('syncRegistration', { sheetGid: regTab.getSheetId(), key: block.key, keyColumn: block.keyColumn, keyOnHeader: block.keyOnHeader, rows: block.rows, statusColumn: block.statusColumn, statusColor: block.statusColor, logLine: 'x', publicSheetGid: pubTab.getSheetId(), publicBlocks: publicRegistrationBlocks(all) });
+    return call('syncRegistration', { sheetGid: regTab.getSheetId(), key: block.key, keyColumn: block.keyColumn, keyOnHeader: block.keyOnHeader, rows: block.rows, statusColumn: block.statusColumn, statusColor: block.statusColor, logLine: 'x', publicSheetGid: pubTab.getSheetId(), publicBlocks: publicRegistrationBlocks(all), look: SHEET_LOOK, publicLook: SHEET_LOOK });
   };
   const alpha = signUp(1, 'Alpha', 'waitlist');
   const bravo = signUp(2, 'Bravo', 'paid');
@@ -662,6 +663,12 @@ test('sheet script: tabs staff made, linked by their gid, are used as they are',
   const alphaPaid = { ...alpha, status: 'paid' };
   assert.equal(sync(alphaPaid, [alphaPaid, bravo]).row, 2);
   assert.equal(bg(books, 'S8 Registration', 2, 9), '#b7e1cd');
+  // Painted like staff's S8 sheet: blue labels, orange player header, white cells, black row and column after each block.
+  const look = (tab, r, c) => bg(books, tab, r, c);
+  assert.deepEqual([look('S8 Registration', 1, 1), look('S8 Registration', 1, 2), look('S8 Registration', 3, 1), look('S8 Registration', 3, 2), look('S8 Registration', 3, 11), look('S8 Registration', 5, 3)], ['#4a86e8', '#ffffff', '#4a86e8', '#ff9900', '#ff9900', '#ffffff']);
+  assert.deepEqual([look('S8 Registration', 12, 1), look('S8 Registration', 12, 12), look('S8 Registration', 1, 12), look('S8 Registration', 24, 5), look('S8 Registration', 15, 2)], ['#000000', '#000000', '#000000', '#000000', '#ff9900'], 'the second block too');
+  assert.equal(books.rnr.cell('S8 Registration', 14, 2).style.bold, true);
+  assert.deepEqual([look('Public Record', 1, 1), look('Public Record', 3, 2), look('Public Record', 12, 10), look('Public Record', 13, 1)], ['#4a86e8', '#ff9900', '#000000', '#4a86e8']);
   assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Alpha', 'Bravo']);
   // A tab that was deleted: says so.
   const gone = call('syncRegistration', { sheetGid: 4242, key: '1', keyColumn: 9, rows: registrationBlock(alpha).rows });

@@ -940,6 +940,29 @@ function appendBlock_(sheet, starts, width) {
   return start;
 }
 
+// Paints a team block (11 rows from `start`, `width` columns) in the look staff chose, when the bot
+// sends one (tabs staff made and linked): look { cell, label, playerHeader, divider, border }. Every
+// cell bold and centred with borders on `cell`; column A (the labels) on `label`; the player header
+// row on `playerHeader`; the row under the block and the column after it on `divider`.
+function styleRegistrationBlock_(sheet, start, width, look) {
+  if (!look) return;
+  const height = ROSTER_BLOCK_HEIGHT_;
+  if (sheet.getMaxColumns() < width + 1) sheet.insertColumnsAfter(sheet.getMaxColumns(), width + 1 - sheet.getMaxColumns());
+  if (sheet.getMaxRows() < start + height) sheet.insertRowsAfter(sheet.getMaxRows(), start + height - sheet.getMaxRows());
+  sheet.getRange(start, 1, height, width)
+    .setBackground(look.cell || '#ffffff')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, true, true, look.border || '#000000', SpreadsheetApp.BorderStyle.SOLID);
+  if (look.label) sheet.getRange(start, 1, height, 1).setBackground(look.label);
+  if (look.playerHeader) sheet.getRange(start + 2, 2, 1, width - 1).setBackground(look.playerHeader);
+  if (look.divider) {
+    sheet.getRange(start + height, 1, 1, width + 1).setBackground(look.divider);
+    sheet.getRange(start, width + 1, height, 1).setBackground(look.divider);
+  }
+}
+
 // One cell from the bot: text, or { text, url } for a link showing `text` (a web link, or mailto: for
 // the EMAIL and PAYPAL cells).
 function registrationCell_(cell, linkLabel) {
@@ -982,12 +1005,13 @@ function placeRegistrationBlock_(sheet, body, linkLabel) {
   // A tab staff emptied completely starts again at row 1.
   const start = target ? target.headerRow - 1 : starts.length ? appendBlock_(sheet, starts, body.rows[0].length) : 1;
   writeRegistrationRows_(sheet, start, body.rows, linkLabel);
+  styleRegistrationBlock_(sheet, start, body.rows[0].length, body.look);
   return start + 1;
 }
 
 // The public tab, rewritten from the top: block after block, and any blocks left over below cleared
 // (a team that was declined or withdrew drops off).
-function writePublicTab_(sheet, blocks, linkLabel) {
+function writePublicTab_(sheet, blocks, linkLabel, look) {
   const starts = blockStarts_(sheet);
   if (!starts.length) {
     // A tab staff emptied completely starts again at row 1.
@@ -1008,8 +1032,9 @@ function writePublicTab_(sheet, blocks, linkLabel) {
     blocks.forEach((block, i) => writeRegistrationRows_(sheet, starts[i], block, linkLabel));
   }
   for (let i = blocks.length; i < starts.length; i++) {
-    sheet.getRange(starts[i] - 1, 1, ROSTER_BLOCK_HEIGHT_ + 1, PUBLIC_BLOCK_WIDTH).clear();
+    sheet.getRange(starts[i] - 1, 1, ROSTER_BLOCK_HEIGHT_ + 1, PUBLIC_BLOCK_WIDTH + (look ? 1 : 0)).clear();
   }
+  starts.slice(0, blocks.length).forEach((start) => styleRegistrationBlock_(sheet, start, PUBLIC_BLOCK_WIDTH, look));
 }
 
 // Makes the season's tabs (the ones missing): body { spreadsheetId, publicSpreadsheetId, tabs:
@@ -1041,7 +1066,8 @@ function setupRegistrationSeason(body) {
 // templateSheetName, linkLabel } -> { row (its Team Info row), created, logged, publicError }.
 // body.sheetGid / body.publicSheetGid (a tab staff made, linked in the setup): that tab, used as it
 // is, instead of the season tab by name. body.statusColumn / statusColor: the Status cell's colour
-// (green once paid; null clears it).
+// (green once paid; null clears it). body.look / publicLook: the blocks' colours on those tabs
+// (styleRegistrationBlock_).
 function syncRegistration(body) {
   if (!body.spreadsheetId || (!body.sheetName && !hasGid_(body.sheetGid))) return reply(400, { ok: false, error: 'spreadsheetId and sheetName (or sheetGid) are required' });
   if (!Array.isArray(body.rows) || body.rows.length !== ROSTER_BLOCK_HEIGHT_) return reply(400, { ok: false, error: 'rows must be one block (' + ROSTER_BLOCK_HEIGHT_ + ' rows)' });
@@ -1068,7 +1094,7 @@ function syncRegistration(body) {
       const publicBook = SpreadsheetApp.openById(body.publicSpreadsheetId || body.spreadsheetId);
       const publicTab = hasGid_(body.publicSheetGid) ? tabByGid_(publicBook, body.publicSheetGid) : seasonTab_(publicBook, body.publicSheetName, 'public', body).sheet;
       if (!publicTab) throw new Error('the public tab (gid ' + body.publicSheetGid + ') is not on the sheet any more');
-      writePublicTab_(publicTab, body.publicBlocks, linkLabel);
+      writePublicTab_(publicTab, body.publicBlocks, linkLabel, body.publicLook);
     } catch (error) {
       result.publicError = String(error);
     }

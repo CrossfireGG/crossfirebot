@@ -711,6 +711,11 @@ export function registrationBlock(registration, { linkLabel = '…' } = {}) {
 // Google Sheets' "light green 2".
 export const PAID_GREEN = '#b7e1cd';
 
+// The look of every team block on tabs staff made (S8 Registration, Season 8 Public Record): white,
+// bold, centred cells with black borders; column A (the labels) blue; the player header row orange;
+// a black row under each block and a black column after it.
+export const SHEET_LOOK = { cell: '#ffffff', label: '#4a86e8', playerHeader: '#ff9900', divider: '#000000', border: '#000000' };
+
 // Shown on the public tab: everyone who signed up and hasn't been declined or withdrawn.
 export const PUBLIC_STATUSES = ['waitlist', 'accepted', 'paid'];
 

@@ -130,6 +130,7 @@ function makeSheet(name, onTouch = () => {}) {
       setBackground: (color) => { each((entry) => { entry.style = { ...(entry.style || {}), bg: color }; }); return api; },
       setFontColor: (color) => { each((entry) => { entry.style = { ...(entry.style || {}), color }; }); return api; },
       setHorizontalAlignment: () => api,
+      setBorder: (...args) => { each((entry) => { entry.style = { ...(entry.style || {}), border: args[6] || '#000000' }; }); return api; },
       setVerticalAlignment: () => api,
       setWrap: () => api,
       merge: () => {
@@ -274,6 +275,7 @@ export function fakeSpreadsheetApp(books) {
       return books[id];
     },
     CopyPasteType: { PASTE_FORMAT: 'format', PASTE_NORMAL: 'normal', PASTE_VALUES: 'values' },
+    BorderStyle: { SOLID: 'solid' },
     newRichTextValue
   };
 }
