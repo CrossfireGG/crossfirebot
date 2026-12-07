@@ -306,14 +306,17 @@ The steps:
 
 1. **Season & dates**: season name, **sign-ups open at** (Eastern; blank = as soon as it's posted), **sign-ups close at** (Eastern, e.g. `1/15 11:59pm`; a date alone means 11:59 PM that day; blank = no end), **season starts** (Eastern; when roster changes move to the season's own Roster Tracking tab, see below; blank = never) and the team cap.
 2. **Payment & links**: entry fee, payment link, rules link, VRS standings link and the **VRS date** (teams give their VRS team as of it).
-3. **Sheets & channels**: the **registration tab** and the **public team list tab** (Google Sheet links, see below), and two channel pickers: where the Register message goes and where staff review sign-ups (both kept from last time).
+3. **Sheets & channels**: the **registration tab**, the **public team list tab** and the **roster changes tab** (Google Sheet links, see below), and two channel pickers: where the Register message goes and where staff review sign-ups (both kept from last time).
 
-**Using sheets you made yourself.** Open the tab in Google Sheets and copy the address bar: it ends in `#gid=…`, which says which tab. Paste the registration tab's link (e.g. **Season 8 RnR**'s "S8 Registration") and the public tab's link (e.g. **Season 8 Public Record**'s tab) in step 3. Then:
+**Using sheets you made yourself.** Open the tab in Google Sheets and copy the address bar: it ends in `#gid=…`, which says which tab. Paste the registration tab's link (e.g. **Season 8 RnR**'s "S8 Registration"), the public tab's link (e.g. **Season 8 Public Record**'s tab) and the roster changes tab's link (e.g. **Season 8 RnR**'s "S8 Roster changes") in step 3. Then:
 - every sign-up is written on the registration tab, block after block (the layout below), and kept up to date; the Status cell reads WAITLIST, ACCEPTED, PAID, DECLINED or WITHDRAWN, and turns **green** once the team has paid;
 - as soon as a team submits it's listed on the public tab, with the public info only (a declined or withdrawn team drops off);
-- the bot makes no tabs of its own, adds no Roster Tracking block when a team pays, and roster changes stay on the current tab at the season start (there's no season roster tab to move to).
+- when the panel is posted, the roster changes tab gets a **ROSTER CHANGE HISTORY** box at L1 (blue title, drawn once; a box already there is kept);
+- when a team is marked paid, its block goes on the roster changes tab in the same look (Team # in A1, team in B, captain in C, players in B–I: the columns roster changes read) and nowhere else;
+- at the **season starts** time, Roster Change tickets move to the roster changes tab (found by its gid, used by its name) and log each change as a line in its ROSTER CHANGE HISTORY box. Without a roster changes link they stay on the current tab;
+- the bot makes no tabs of its own.
 
-The sheet script's Google account needs edit access to both sheets. A link to a whole spreadsheet (no `#gid=`) still works the old way: the bot makes the season's three tabs on it (below).
+The sheet script's Google account needs edit access to these sheets. A link to a whole spreadsheet (no `#gid=`) still works the old way: the bot makes the season's three tabs on it (below).
 
 The panel shows which steps are done (✅ ➡️ ⬜), what's live now, everything that's set, what was changed but isn't live yet, and anything wrong (a date that has passed, closing before opening, no review channel), with the post button turned off until it's fixed. Changes wait in the panel until posted (they're lost if the bot restarts; run `/cf registration` again).
 
@@ -348,7 +351,7 @@ The Register message also lists the registered teams itself, under the form's qu
 
 If the script can't open Roster Tracking, the tabs are made plain (the same labels, no colours). The account that runs the sheet script needs edit access to 2027 RnR. The registration message's footer shows teams paid against the cap.
 
-Needs the updated Apps Script (`registrationSeason`, `registrationSync`, `registrationLogo`, `rosterAddTeam` actions). The logo upload uses Google Drive, so redeploying the script asks for Drive permission once.
+Needs the updated Apps Script (`registrationSeason`, `registrationSync`, `registrationLogo`, `rosterAddTeam`, `rosterTabSetup` actions). The logo upload uses Google Drive, so redeploying the script asks for Drive permission once.
 
 **Trying it without Discord:** `node tools/registration-sim.js` opens a local page (http://localhost:3213) that runs the bot's real registration code and the real Apps Script against a pretend Discord server, FACEIT, spreadsheet and Drive. It starts with the **Register Your Team** message already in #register, as staff would set it up. Register a team as a captain through the same forms (each has a **Fill with sample answers** button), then switch to staff to accept it and mark it paid. The page shows the registration message, the review cards, every DM, the season's three tabs on a pretend 2027 RnR (copied from a pretend Roster Tracking on Player Tracking) cell by cell, and the saved logos. The logo question has sample logos the bot refuses (a white background, 500 × 500) next to the right one. Switches make things go wrong on purpose: the script not redeployed yet, no sheet, Drive permission not approved, FACEIT down, the bot's role below Team Captain, a captain's DMs closed. A clock moves past the close date. A message or form Discord would refuse, or a click the bot answers twice or not at all, is listed as a problem. It has its own data file in a temp folder and never touches Discord, the real sheet or the bot's data. Restart it after changing the code.
 

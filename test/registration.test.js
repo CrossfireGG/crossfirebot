@@ -4,6 +4,8 @@ import fs from 'node:fs';
 
 import {
   SHEET_LOOK,
+  ROSTER_HISTORY_COLUMN,
+  rosterBlock,
   agreementOptions,
   birthDateText,
   buildRegistration,
@@ -159,7 +161,7 @@ test('registration settings: a closing time, the season start, and the registrat
 test('setup forms: boxes start filled in, and only the boxes changed become options', () => {
   const settings = { season: 'S8', fee: '$200', cap: 32, opensAt: '2026-12-08T00:00:00.000Z', closesOn: '2027-01-15', rulesUrl: 'https://rules.example' };
   const before = setupFormValues(settings, NOW);
-  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027 11:59 PM', seasonStarts: '', sheetUrl: '', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '' });
+  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027 11:59 PM', seasonStarts: '', sheetUrl: '', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '', rosterUrl: '' });
   assert.equal(parseOpensAt(before.opens, NOW), Date.parse(settings.opensAt), 'the shown time reads back the same');
   const past = setupFormValues(settings, Date.parse('2027-02-01T00:00:00Z'));
   assert.deepEqual([past.opens, past.closes], ['', ''], 'times already passed start empty');
@@ -501,7 +503,7 @@ function seasonScript({ template = true } = {}) {
   globalThis.SpreadsheetApp = fakeSpreadsheetApp(books);
   globalThis.ContentService = { createTextOutput: (text) => ({ setMimeType: () => ({ text }), text }), MimeType: { JSON: 'json' } };
   const source = fs.readFileSync(new URL('../docs/schedule-log-apps-script.gs', import.meta.url), 'utf8');
-  const fns = new Function(`${source}; return { setupRegistrationSeason, syncRegistration, addRosterTeam, rosterBlockRows_ };`)();
+  const fns = new Function(`${source}; return { setupRegistrationSeason, syncRegistration, addRosterTeam, rosterBlockRows_, rosterTabSetup, appendRosterHistory, findRosterPlayer };`)();
   const roster = books.tracking.insertSheet('Roster Tracking');
   ['Old Guard', 'Night Owls'].forEach((teamName, index) => {
     const start = 1 + index * 12;
@@ -526,7 +528,7 @@ function seasonScript({ template = true } = {}) {
     tabs: TABS,
     blank: { registrations: registrationBlock(null).rows, public: publicRegistrationBlocks([])[0] }
   });
-  return { books, call, setup };
+  return { books, call, setup, fns, target };
 }
 
 const bg = (books, tab, r, c) => books.rnr.cell(tab, r, c)?.style?.bg || null;
@@ -677,6 +679,51 @@ test('sheet script: tabs staff made, linked by their gid, are used as they are',
   const gone = call('syncRegistration', { sheetGid: 4242, key: '1', keyColumn: 9, rows: registrationBlock(alpha).rows });
   assert.equal(gone.ok, false);
   assert.match(gone.error, /registration tab \(gid 4242\) is not on the sheet any more/);
+});
+
+test('the roster changes block: the registration layout, with the columns roster changes read', () => {
+  const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'alphacap', registrantId: 'c1', registrantName: 'alphacap' }), id: 'reg3', number: 3, status: 'paid' };
+  const block = rosterBlock(registration);
+  assert.deepEqual([block.key, block.keyColumn, block.keyOnHeader, block.rows.length], ['Team #3', 1, true, 11]);
+  assert.deepEqual(block.rows[0], ['Team #3', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', '']);
+  assert.deepEqual([block.rows[1][0], block.rows[1][1], block.rows[1][2]], ['Team Info', 'Alpha', 'alphacap'], 'team in B, captain in C, like Roster Tracking');
+  assert.deepEqual(block.rows[2], ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name']);
+  assert.deepEqual([block.rows[3][0], block.rows[3][1], block.rows[3][7]], ['Starter 1:', 'p1', fullDraft().players[0].steamId]);
+  assert.ok(block.rows.every((row) => row.length === 9), 'A to I: the history box goes at L');
+  assert.ok(!JSON.stringify(block).includes('paypal') && !JSON.stringify(block).includes('Status'), 'nothing from registration only');
+  assert.equal(ROSTER_HISTORY_COLUMN, 12);
+});
+
+test('sheet script: the roster changes tab staff made gets the history box, paid teams, and roster change lines', () => {
+  const { books, call, fns, target } = seasonScript();
+  const tab = books.rnr.insertSheet('S8 Roster changes');
+  const setup = (body = {}) => { const { status, ...result } = call('rosterTabSetup', { sheetGid: tab.getSheetId(), column: ROSTER_HISTORY_COLUMN, look: SHEET_LOOK, ...body }); return result; };
+  assert.deepEqual(setup(), { ok: true, sheetName: 'S8 Roster changes', created: true });
+  assert.equal(books.rnr.text('S8 Roster changes')[0][11], 'ROSTER CHANGE HISTORY', 'at L1');
+  assert.deepEqual([bg(books, 'S8 Roster changes', 1, 12), bg(books, 'S8 Roster changes', 2, 12)], ['#4a86e8', '#ffffff']);
+  assert.equal(books.rnr.cell('S8 Roster changes', 1, 12).style.bold, true);
+  assert.deepEqual(setup(), { ok: true, sheetName: 'S8 Roster changes', created: false }, 'drawn once');
+  // Paid teams: block after block, painted like the registration tab.
+  const team = (number, name, cap) => ({ ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: 'c1', captainName: cap, registrantId: 'c1', registrantName: cap }), id: `reg${number}`, number, status: 'paid' });
+  const add = (registration) => call('syncRegistration', { sheetGid: tab.getSheetId(), ...rosterBlock(registration), look: SHEET_LOOK });
+  assert.deepEqual([add(team(2, 'Bravo', 'bravocap')).row, add(team(5, 'Echo', 'echocap')).row, add(team(2, 'Bravo', 'bravocap')).row], [2, 14, 2], 'the Team Info rows; the same block again when marked paid twice');
+  const text = books.rnr.text('S8 Roster changes');
+  assert.deepEqual([text[0][0], text[1][1], text[12][0], text[13][1]], ['Team #2', 'Bravo', 'Team #5', 'Echo']);
+  assert.deepEqual([bg(books, 'S8 Roster changes', 1, 1), bg(books, 'S8 Roster changes', 3, 2), bg(books, 'S8 Roster changes', 12, 1)], ['#4a86e8', '#ff9900', '#000000']);
+  assert.equal(text[0][11], 'ROSTER CHANGE HISTORY', 'the box is left alone');
+  // Roster changes read it like Roster Tracking, and log in its box.
+  const found = call('findRosterPlayer', { sheetName: 'S8 Roster changes', steamId: fullDraft().players[0].steamId });
+  assert.deepEqual(found.matches.map((match) => [match.teamName, match.label, match.headerRow]), [['Bravo', 'Starter 1', 2], ['Echo', 'Starter 1', 14]]);
+  for (const player of ['p6', 'p7']) {
+    fns.appendRosterHistory({ ...target, sheetName: 'S8 Roster changes', whenText: 'Jan 21, 7:00 PM', requestedBy: 'bravocap' }, 'Bravo', [{ action: 'Added', player, spot: 'Sub 2' }]);
+  }
+  const lines = books.rnr.text('S8 Roster changes').slice(1, 4).map((row) => row[11]);
+  assert.deepEqual(lines, ['Jan 21, 7:00 PM · Bravo · Added · p6 · Sub 2 · by bravocap', 'Jan 21, 7:00 PM · Bravo · Added · p7 · Sub 2 · by bravocap', '']);
+  assert.equal(bg(books, 'S8 Roster changes', 3, 12), '#ffffff', 'the next line looks like the first');
+  // A tab that was deleted: says so.
+  const gone = setup({ sheetGid: 4242 });
+  assert.equal(gone.ok, false);
+  assert.match(gone.error, /roster changes tab \(gid 4242\) is not on the sheet any more/);
 });
 
 test('sheet links: a link to one tab carries its gid', () => {

@@ -10,6 +10,7 @@ const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crossfire-registration-
 process.env.BOT_DATA_PATH = path.join(tempDir, 'bot-data.json');
 const { createRegistration } = await import('../src/registrationBot.js');
 const store = await import('../src/store.js');
+const { SHEET_LOOK } = await import('../src/registration.js');
 const { writePng } = await import('../src/pngImage.js');
 
 // Logos: a red circle on a see-through square, and what's refused.
@@ -94,13 +95,15 @@ function setup({ now = () => NOW } = {}) {
     users: { fetch: async (id) => ({ send: async (payload) => { dms.push({ id, content: payload.content }); } }) },
     guilds: { cache: new Map([['g1', guild]]), fetch: async () => guild }
   };
-  const sheet = { rows: [], seasons: [], logos: [], roster: [] };
+  const sheet = { rows: [], seasons: [], logos: [], roster: [], rosterBlocks: [], rosterSetups: [] };
   const scheduleSheet = {
     mode: 'apps-script',
     setupRegistrationSeason: async (entry) => { sheet.seasons.push(entry); return { ok: true, created: Object.values(entry.tabs), existing: [] }; },
     syncRegistration: async (entry) => { sheet.rows.push(entry); return { ok: true, row: 2 + 12 * (Number(String(entry.key).replace(/\D/g, '')) - 1) }; },
     saveRegistrationLogo: async (file) => { sheet.logos.push(file); return { ok: true, id: 'LOGO', url: 'https://drive.google.com/file/d/LOGO/view' }; },
-    addRosterTeam: async (entry) => { sheet.roster.push(entry); return { ok: true, headerRow: 25, existing: false }; }
+    addRosterTeam: async (entry) => { sheet.roster.push(entry); return { ok: true, headerRow: 25, existing: false }; },
+    addRosterBlock: async (entry) => { sheet.rosterBlocks.push(entry); return { ok: true, row: 2 + 12 * (Number(String(entry.key).replace(/\D/g, '')) - 1) }; },
+    setupRosterTab: async (entry) => { sheet.rosterSetups.push(entry); return { ok: true, sheetName: 'S8 Roster changes', created: sheet.rosterSetups.length === 1 }; }
   };
   const faceit = {
     getPlayerByNickname: async (nickname) => (nickname === 'ghost' ? null : {
@@ -910,6 +913,50 @@ test('registration: tabs staff made (linked in step 3) are used as they are', as
   await store.saveRegistrationSettings({ sheetUrl: '', spreadsheetId: null, teamListUrl: '', seasonStartsAt: null });
 });
 
+test('registration: with a roster changes tab linked, paid teams go on it and roster changes use it from the season start', async () => {
+  let clock = NOW;
+  const { registration, channels, sheet, config } = setup({ now: () => clock });
+  const rnr = 'https://docs.google.com/spreadsheets/d/1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M/edit';
+  const open = interaction({ user: staff, channel: channels.panel, options: { season: 'Crossfire Season 24', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, sheet: `${rnr}?gid=0#gid=0`, roster_tab: `${rnr}?gid=777#gid=777`, season_starts: '1/20 7pm' } });
+  await registration.openSeason(open);
+  // Post: the history box is drawn on it.
+  assert.deepEqual(sheet.rosterSetups.at(-1), { spreadsheetId: '1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M', sheetGid: 777, column: 12, look: SHEET_LOOK });
+  assert.match(open.log.edits.at(-1).content, /📋 Paid teams go on the roster changes tab \("S8 Roster changes"\), which now has its ROSTER CHANGE HISTORY box\. Roster changes use it from the season start\./);
+
+  const cap = { id: '200000000000000041', username: 'golfcap', bot: false };
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
+  await registration.handleComponent(interaction({
+    customId: 'reg_team_new', modal: true, user: cap,
+    text: { teamName: 'Golf', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'Golf' },
+    files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] }
+  }));
+  for (let n = 41; n <= 45; n += 1) await addPlayer(registration, n - 41, n, { by: cap });
+  await registration.handleComponent(interaction({ customId: 'reg_final', modal: true, user: cap, text: { paypalEmail: 'g@example.com' }, checks: { agree: ['rules', 'fee'] } }));
+  const [saved] = await store.listRegistrations({ season: 'Crossfire Season 24' });
+  await registration.handleComponent(interaction({ customId: `reg_accept:${saved.id}`, user: staff, member: { staff: true } }));
+  assert.equal(sheet.rosterBlocks.length, 0, 'not before it is paid');
+
+  // Paid: its block goes on the roster changes tab, in the registration layout.
+  const paid = interaction({ customId: `reg_paid:${saved.id}`, user: staff, member: { staff: true } });
+  await registration.handleComponent(paid);
+  const block = sheet.rosterBlocks.at(-1);
+  assert.deepEqual([block.spreadsheetId, block.sheetGid, block.key, block.keyOnHeader, block.look], ['1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M', 777, `Team #${saved.number}`, true, SHEET_LOOK]);
+  assert.deepEqual([block.rows[1][0], block.rows[1][1], block.rows[1][2], block.rows[3][1]], ['Team Info', 'Golf', 'golfcap', 'p41']);
+  assert.match(JSON.stringify(paid.log), /📋 Added \*\*Golf\*\* to the roster changes tab \(row \d+\)\./);
+  assert.equal(sheet.roster.length, 0, 'no Roster Tracking block');
+
+  // Before the season start roster changes stay on Roster Tracking; at it, they use the linked tab by its name.
+  await registration.tick();
+  assert.equal(config.rosterSheetName, 'Roster Tracking');
+  clock = Date.parse('2027-01-21T01:00:00Z');
+  await registration.tick();
+  assert.deepEqual([config.rosterSpreadsheetId, config.rosterSheetName], ['1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M', 'S8 Roster changes']);
+  assert.equal(channels.review.sent.at(-1).payload.content, '📋 **Crossfire Season 24** has started. Roster changes now use the "S8 Roster changes" tab (before: "Roster Tracking").');
+  await store.saveRegistrationSettings({ sheetUrl: '', spreadsheetId: null, rosterUrl: '', seasonStartsAt: null, season: null, open: false, rosterTab: null });
+  config.rosterSpreadsheetId = 'roster';
+  config.rosterSheetName = 'Roster Tracking';
+});
+
 test('registration: the rules link starts as CROSSFIRE_RULES_URL', async () => {
   const { registration, channels } = setup();
   const created = createRegistration({ client: { channels: { fetch: async (id) => channels[id] || null } }, config: { rulesUrl: 'https://crossfire.example/default-rules' }, scheduleSheet: { mode: 'log-only' }, isStaff: () => true, now: () => NOW });
@@ -1072,9 +1119,9 @@ test('registration: staff set it up in three steps, then Post', async () => {
 
   // Step 3: the sheets and both channels, picked in the form.
   const three = await click({ customId: 'reg_set_sheets' });
-  assert.deepEqual(fieldIds(three.log.modals[0]), ['sheetUrl', 'teamListUrl', 'panelChannel', 'reviewChannel']);
-  assert.deepEqual(three.log.modals[0].components.slice(2).map((entry) => [entry.component.type, entry.component.required]), [[8, true], [8, true]], 'two channel menus');
-  assert.deepEqual(three.log.modals[0].components[2].component.default_values, [{ id: 'review', type: 'channel' }], 'the panel defaults to where the command was run');
+  assert.deepEqual(fieldIds(three.log.modals[0]), ['sheetUrl', 'teamListUrl', 'rosterUrl', 'panelChannel', 'reviewChannel']);
+  assert.deepEqual(three.log.modals[0].components.slice(3).map((entry) => [entry.component.type, entry.component.required]), [[8, true], [8, true]], 'two channel menus');
+  assert.deepEqual(three.log.modals[0].components[3].component.default_values, [{ id: 'review', type: 'channel' }], 'the panel defaults to where the command was run');
   const sheetLink = 'https://docs.google.com/spreadsheets/d/1RnR2027RnR2027RnR2027RnR2027xyz/edit';
   await click({ customId: 'reg_setm_sheets', modal: true, fromMessage: true, text: { sheetUrl: sheetLink, teamListUrl: '' }, picked: { panelChannel: 'signups', reviewChannel: 'review' } });
   assert.equal(shown.embeds[0].title, '📝 Registration setup');

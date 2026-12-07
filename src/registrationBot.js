@@ -56,6 +56,8 @@ import {
   logoFileName,
   logoFolder,
   SHEET_LOOK,
+  rosterBlock,
+  ROSTER_HISTORY_COLUMN,
   gidFromUrl,
   logoImageProblems,
   logoProblem,
@@ -226,11 +228,24 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   async function switchRosterAtSeasonStart(settings) {
     const startsAt = Date.parse(settings.seasonStartsAt || '');
     if (!settings.season || !Number.isFinite(startsAt) || now() < startsAt) return;
-    if (seasonSheet(settings.season, settings).ownTab) return; // staff's own sheet has no season roster tab
     if (settings.rosterTab?.season === settings.season || scheduleSheet.mode !== 'apps-script') return;
     const target = seasonSheet(settings.season, settings);
+    // Staff's own sheet: the roster changes tab they linked (found by its gid; roster changes use its
+    // name), or nothing to switch to.
+    let ownName = null;
+    if (target.ownTab) {
+      if (target.rosterGid === null) return;
+      const ready = await queued(async () => scheduleSheet.setupRosterTab({ spreadsheetId: target.rosterSpreadsheetId, sheetGid: target.rosterGid, column: ROSTER_HISTORY_COLUMN, look: SHEET_LOOK }));
+      if (!ready.ok || !ready.sheetName) {
+        console.error(`[Registration] Roster changes tab for ${settings.season} not ready: ${ready.error || 'no tab name'}`);
+        return;
+      }
+      ownName = ready.sheetName;
+    }
     const before = rosterTabName();
-    const tab = { spreadsheetId: target.spreadsheetId, sheetName: target.tabs.roster, season: settings.season, since: nowIso() };
+    const tab = ownName
+      ? { spreadsheetId: target.rosterSpreadsheetId, sheetName: ownName, season: settings.season, since: nowIso() }
+      : { spreadsheetId: target.spreadsheetId, sheetName: target.tabs.roster, season: settings.season, since: nowIso() };
     await saveRegistrationSettings({ rosterTab: tab });
     useRosterTab(tab);
     await appendAuditLog({ type: 'roster_tab_switched', season: settings.season, spreadsheetId: tab.spreadsheetId, sheetName: tab.sheetName }).catch(() => null);
@@ -961,6 +976,10 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       // Tabs staff made get their blocks painted (blue labels, orange player header, black dividers).
       look: sheetGid !== null ? SHEET_LOOK : null,
       publicLook: gidFromUrl(settings.teamListUrl) !== null ? SHEET_LOOK : null,
+      // The roster changes tab staff made (S8 Roster changes): paid teams are added to it, and roster
+      // changes use it from the season start.
+      rosterGid: sheetGid !== null ? gidFromUrl(settings.rosterUrl) : null,
+      rosterSpreadsheetId: spreadsheetIdFromUrl(settings.rosterUrl) || spreadsheetId,
       publicSpreadsheetId: spreadsheetIdFromUrl(settings.teamListUrl) || config.registrationPublicSpreadsheetId || spreadsheetId,
       templateSpreadsheetId: config.rosterSpreadsheetId,
       templateSheetName: config.rosterSheetName,
@@ -1243,7 +1262,16 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       // staff use their own registration tab: then paying only marks it PAID (in green).
       const target = seasonSheet(registration.season, await getRegistrationSettings());
       const tab = target.tabs.roster;
-      const roster = target.ownTab ? { ok: true, skipped: true } : await scheduleSheet.addRosterTeam({
+      const ownRoster = target.ownTab && target.rosterGid !== null;
+      const roster = ownRoster
+        ? await queued(async () => scheduleSheet.addRosterBlock({
+          spreadsheetId: target.rosterSpreadsheetId,
+          sheetGid: target.rosterGid,
+          ...rosterBlock(registration, { linkLabel: target.linkLabel }),
+          look: SHEET_LOOK,
+          linkLabel: target.linkLabel
+        })).then((result) => ({ ...result, headerRow: result.row ?? null })).catch((error) => ({ ok: false, error: error?.message || String(error) }))
+        : target.ownTab ? { ok: true, skipped: true } : await scheduleSheet.addRosterTeam({
         spreadsheetId: target.spreadsheetId,
         sheetName: tab,
         templateSpreadsheetId: target.templateSpreadsheetId,
@@ -1251,7 +1279,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         team: rosterTeamFromRegistration(registration),
         linkLabel: target.linkLabel
       }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
-      if (!roster.skipped) lines.push(roster.ok
+      if (ownRoster) lines.push(roster.ok ? `📋 Added ${name} to the roster changes tab (row ${roster.headerRow}).` : `⚠️ Couldn't add ${name} to the roster changes tab: ${roster.error}. Add it by hand.`);
+      else if (!roster.skipped) lines.push(roster.ok
         ? roster.existing
           ? `📋 ${name} was already on the ${tab} tab (row ${roster.headerRow}), so it was left as it is.`
           : `📋 Added ${name} to the ${tab} tab (row ${roster.headerRow}).`
@@ -1378,7 +1407,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       rulesUrl: interaction.options.getString('rules'),
       vrsUrl: interaction.options.getString('vrs_standings'),
       vrsDate: interaction.options.getString('vrs_date'),
-      teamListUrl: interaction.options.getString('team_list')
+      teamListUrl: interaction.options.getString('team_list'),
+      rosterUrl: interaction.options.getString('roster_tab')
     };
   }
 
@@ -1448,7 +1478,17 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   async function setupSeasonTabs(season) {
     const target = seasonSheet(season, await getRegistrationSettings());
     // Staff's own tabs: nothing to make.
-    if (target.ownTab) return "📄 Sign-ups go on the registration tab you linked, and on the public team list's tab as soon as they submit.";
+    if (target.ownTab) {
+      const lines = ["📄 Sign-ups go on the registration tab you linked, and on the public team list's tab as soon as they submit."];
+      if (target.rosterGid !== null) {
+        const roster = await queued(async () => scheduleSheet.setupRosterTab({ spreadsheetId: target.rosterSpreadsheetId, sheetGid: target.rosterGid, column: ROSTER_HISTORY_COLUMN, look: SHEET_LOOK }))
+          .catch((error) => ({ ok: false, error: error?.message || String(error) }));
+        lines.push(roster.ok
+          ? `📋 Paid teams go on the roster changes tab ("${roster.sheetName}")${roster.created ? ', which now has its ROSTER CHANGE HISTORY box' : ''}. Roster changes use it from the season start.`
+          : `⚠️ Couldn't get the roster changes tab ready: ${roster.error}`);
+      }
+      return lines.join('\n');
+    }
     const result = await queued(async () => scheduleSheet.setupRegistrationSeason({
       ...target,
       blank: {
@@ -1600,7 +1640,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     ['`season:`', 'the season name'], ['`review_channel:`', 'the review channel (step 3)'], ['`opens:`', '**Sign-ups open at**'],
     ['`closes:`', '**Sign-ups close at**'], ['`season_starts:`', '**Season starts**'], ['`sheet:`', '**Registration sheet**'],
     ['`payment_link:`', '**Payment link**'], ['`rules:`', '**Rules link**'], ['`vrs_standings:`', '**VRS standings link**'], ['`vrs_date:`', '**VRS date**'],
-    ['`team_list:`', '**Public team list**']
+    ['`team_list:`', '**Public team list**'], ['`roster_tab:`', '**Roster changes tab**']
   ];
   const setupWords = (text) => SETUP_WORDS.reduce((out, [from, to]) => out.split(from).join(to), String(text));
 
@@ -1624,8 +1664,9 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       ? '**Live now:** nothing yet: registration has never been opened.'
       : `**Live now:** ${existing.season} · ${live.open ? 'open' : live.upcoming ? `opens ${discordTime(live.opensMs)}` : 'closed'}${existing.panelChannelId ? ` · panel in <#${existing.panelChannelId}>` : ''}`;
     const steps = STEP_KINDS.map((kind, index) => `${index < setup.step ? '✅' : index === setup.step ? '➡️' : '⬜'} ${index + 1}. ${SETUP_FORMS[kind].name}`).join('   ');
-    const switching = preview.seasonStartsAt && preview.rosterTab?.season !== preview.season && !seasonSheet(preview.season, preview).ownTab
-      ? ` · switches to "${seasonTabNames(preview.season).roster}" when the season starts`
+    const previewSheet = seasonSheet(preview.season, preview);
+    const switching = preview.seasonStartsAt && preview.rosterTab?.season !== preview.season && (!previewSheet.ownTab || previewSheet.rosterGid !== null)
+      ? ` · switches to ${previewSheet.ownTab ? 'the roster changes tab you linked' : `"${seasonTabNames(preview.season).roster}"`} when the season starts`
       : '';
     const description = [
       steps,
@@ -1695,6 +1736,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       fields: [
         ['sheetUrl', 'Registration tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Open the tab and copy the address bar. Every sign-up is written on it.' }],
         ['teamListUrl', 'Public team list tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Every team is listed on it once it submits. A "Registered teams" button on the panel.' }],
+        ['rosterUrl', 'Roster changes tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=…', required: false, max: 300, description: 'Paid teams are added here. Roster changes use it from the season start.' }],
         ['panelChannel', 'Post the Register panel in', { channel: true, description: 'Where captains press Register Your Team.' }],
         ['reviewChannel', 'Staff review sign-ups in', { channel: true, description: 'Accept, Decline and Mark paid happen here.' }]
       ]

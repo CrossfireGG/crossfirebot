@@ -74,6 +74,8 @@
  *                         the folder body.folderId (REGISTRATION_LOGO_FOLDER as a folder link), else
  *                         one called body.folderName ("Crossfire Registration Logos" by default).
  *                         Needs Drive access: Google asks once, when this version is deployed.
+ *   "rosterTabSetup"      gets the season's roster tab staff made (linked by its gid) ready: draws
+ *                         its ROSTER CHANGE HISTORY box the first time, and says the tab's name.
  *   "rosterAddTeam"       adds a paid team's block (Team Info, Player Info, Starter 1-5, Sub 1-2,
  *                         Coach) to the roster tab, formatted like the first block, in the first
  *                         empty block or below the last one. A team already there is left alone.
@@ -156,6 +158,7 @@ function doPost(e) {
     if (action === 'rosterApply') return applyRosterOps(body);
     if (action === 'rosterFindPlayer') return findRosterPlayer(body);
     if (action === 'rosterAddTeam') return addRosterTeam(body);
+    if (action === 'rosterTabSetup') return rosterTabSetup(body);
     if (action === 'registrationSeason') return setupRegistrationSeason(body);
     if (action === 'registrationSync') return syncRegistration(body);
     if (action === 'registrationLogo') return saveRegistrationLogo(body);
@@ -961,6 +964,39 @@ function styleRegistrationBlock_(sheet, start, width, look) {
     sheet.getRange(start + height, 1, 1, width + 1).setBackground(look.divider);
     sheet.getRange(start, width + 1, height, 1).setBackground(look.divider);
   }
+}
+
+// The season's roster tab staff made (linked in /cf registration step 3 by its gid): draws its
+// ROSTER CHANGE HISTORY box the first time (row 1 at body.column, as wide as Roster Tracking's, in
+// body.look's colours), so roster changes log there. body: { spreadsheetId, sheetGid, column, look }
+// -> { sheetName (roster changes find the tab by it), created (the box was drawn now) }.
+function rosterTabSetup(body) {
+  if (!body.spreadsheetId || !hasGid_(body.sheetGid)) return reply(400, { ok: false, error: 'spreadsheetId and sheetGid are required' });
+  const sheet = tabByGid_(SpreadsheetApp.openById(body.spreadsheetId), body.sheetGid);
+  if (!sheet) return reply(404, { ok: false, error: 'the roster changes tab (gid ' + body.sheetGid + ') is not on the sheet any more: paste its link again in /cf registration step 3' });
+  let created = false;
+  if (!findRosterHistoryBox(sheet)) {
+    const look = body.look || {};
+    const column = Number(body.column) || 12;
+    const width = ROSTER_HISTORY_HEADERS.length;
+    if (sheet.getMaxColumns() < column + width - 1) sheet.insertColumnsAfter(sheet.getMaxColumns(), column + width - 1 - sheet.getMaxColumns());
+    if (sheet.getMaxRows() < 2) sheet.insertRowsAfter(sheet.getMaxRows(), 2 - sheet.getMaxRows());
+    sheet.getRange(1, column, 1, width).merge();
+    sheet.getRange(1, column).setValue('ROSTER CHANGE HISTORY');
+    sheet.getRange(1, column, 1, width)
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setBackground(look.label || null)
+      .setBorder(true, true, true, true, null, null, look.border || '#000000', SpreadsheetApp.BorderStyle.SOLID);
+    // The first line's look: every line after it copies it.
+    sheet.getRange(2, column, 1, width).merge();
+    sheet.getRange(2, column, 1, width)
+      .setBackground(look.cell || null)
+      .setHorizontalAlignment('left')
+      .setBorder(true, true, true, true, null, null, look.border || '#000000', SpreadsheetApp.BorderStyle.SOLID);
+    created = true;
+  }
+  return reply(200, { ok: true, sheetName: sheet.getName(), created: created });
 }
 
 // One cell from the bot: text, or { text, url } for a link showing `text` (a web link, or mailto: for

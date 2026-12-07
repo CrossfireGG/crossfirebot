@@ -189,14 +189,14 @@ export function parseOpensAt(text, now = Date.now()) {
 
 // The settings after the setup (or openSeason): only the options given change, "none" clears
 // one. options: { season, fee, paymentLink, opens, closes, seasonStarts, sheetUrl, cap, reviewChannelId, rulesUrl, vrsUrl,
-// vrsDate, teamListUrl }.
+// vrsDate, teamListUrl, rosterUrl }.
 export function planRegistrationSettings(existing = {}, options = {}, { now = Date.now() } = {}) {
   const next = { ...existing };
   const errors = [];
   if (options.season) next.season = String(options.season).trim().replace(/\s+/g, ' ').slice(0, 60);
   if (!next.season) errors.push('Give `season:` (e.g. Crossfire Season 8). It is kept for next time.');
   if (options.fee != null) next.fee = clearWord(options.fee) ? '' : String(options.fee).trim().slice(0, 100);
-  for (const [key, label] of [['paymentLink', 'payment_link'], ['rulesUrl', 'rules'], ['vrsUrl', 'vrs_standings'], ['teamListUrl', 'team_list']]) {
+  for (const [key, label] of [['paymentLink', 'payment_link'], ['rulesUrl', 'rules'], ['vrsUrl', 'vrs_standings'], ['teamListUrl', 'team_list'], ['rosterUrl', 'roster_tab']]) {
     if (options[key] == null) continue;
     if (clearWord(options[key])) next[key] = '';
     else if (isLink(options[key])) next[key] = String(options[key]).trim();
@@ -278,7 +278,7 @@ export function settingsLines(settings = {}, now = Date.now()) {
     `**Payment link:** ${settings.paymentLink || '⚠️ not set (needed to accept teams)'}`,
     `**Opens:** ${now < opensMs(settings) ? `${discordTime(opensMs(settings))}; the Register button is off until then` : 'right away'}`,
     `**Closes:** ${settings.closesAt || settings.closesOn ? closesText(settings) : 'no end date'}`,
-    `**Season starts:** ${!settings.seasonStartsAt ? 'not set (roster changes stay on the current tab)' : gidFromUrl(settings.sheetUrl) !== null ? `${discordTime(Date.parse(settings.seasonStartsAt))} (nothing switches: your registration sheet has no season roster tab)` : `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use this season's Roster Tracking tab`}`,
+    `**Season starts:** ${!settings.seasonStartsAt ? 'not set (roster changes stay on the current tab)' : gidFromUrl(settings.sheetUrl) === null ? `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use this season's Roster Tracking tab` : gidFromUrl(settings.rosterUrl) !== null ? `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use the roster changes tab you linked` : `${discordTime(Date.parse(settings.seasonStartsAt))} (nothing switches: link a roster changes tab in step 3)`}`,
     gidFromUrl(settings.sheetUrl) !== null
       ? `**Registration tab:** ${settings.sheetUrl} (every sign-up is written on this tab)`
       : `**Registration sheet:** ${settings.sheetUrl || 'the default one (REGISTRATION_SPREADSHEET_ID)'}`,
@@ -287,6 +287,7 @@ export function settingsLines(settings = {}, now = Date.now()) {
     `**Rules:** ${settings.rulesUrl || 'not linked'}`,
     `**VRS standings:** ${settings.vrsUrl || 'not linked'}`,
     `**VRS date:** ${settings.vrsDate ? `${formatLongDate(settings.vrsDate)} (teams give their VRS team as of this date)` : 'not set'}`,
+    ...(gidFromUrl(settings.sheetUrl) !== null || settings.rosterUrl ? [`**Roster changes tab:** ${settings.rosterUrl ? `${settings.rosterUrl}${gidFromUrl(settings.rosterUrl) !== null ? ' (paid teams are added here, with a ROSTER CHANGE HISTORY box)' : ' (link one tab: open it and copy the address bar, it ends in #gid=…)'}` : 'not linked (paid teams go on no roster tab)'}`] : []),
     `**Public team list:** ${settings.teamListUrl ? `${settings.teamListUrl}${gidFromUrl(settings.teamListUrl) !== null ? ' (every team is listed on this tab once it submits)' : spreadsheetIdFromUrl(settings.teamListUrl) ? ' (the public tab is written there)' : ''}` : 'not linked (the public tab goes on the registration sheet)'}`
   ];
 }
@@ -333,7 +334,8 @@ export function setupFormValues(settings = {}, now = Date.now()) {
     rulesUrl: settings.rulesUrl || '',
     vrsUrl: settings.vrsUrl || '',
     vrsDate: settings.vrsDate ? slashDate(settings.vrsDate) : '',
-    teamListUrl: settings.teamListUrl || ''
+    teamListUrl: settings.teamListUrl || '',
+    rosterUrl: settings.rosterUrl || ''
   };
 }
 
@@ -351,7 +353,7 @@ export function setupOptionsFromForm(before = {}, typed = {}) {
 
 const SETTING_NAMES = {
   season: 'season', fee: 'fee', paymentLink: 'payment link', cap: 'cap', opensAt: 'opening time',
-  closesOn: 'close date', closesAt: 'closing time', seasonStartsAt: 'season start', sheetUrl: 'registration sheet', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link', vrsDate: 'VRS date', teamListUrl: 'public team list'
+  closesOn: 'close date', closesAt: 'closing time', seasonStartsAt: 'season start', sheetUrl: 'registration sheet', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link', vrsDate: 'VRS date', teamListUrl: 'public team list', rosterUrl: 'roster changes tab'
 };
 
 // "VRS team (as of Jan 5, 2027)": the team form's VRS question, with the date set during setup.
@@ -760,6 +762,29 @@ export function registrationBlock(registration, { linkLabel = '…' } = {}) {
   // The Status cell (I on the Team Info row) turns green once the team has paid.
   return { key: rows[0][0], keyColumn: 1, keyOnHeader: true, rows, statusColumn: 9, statusColor: r.status === 'paid' ? PAID_GREEN : null };
 }
+
+// One paid team's block on the season's roster tab staff made (S8 Roster changes), in the new
+// look: "Team #4" in A1, then a Roster Tracking block, so roster changes work on it (team in B,
+// captain's Discord username in C, team FACEIT in E; the players in B-I). No private registration
+// columns: only what roster changes edit. key: "Team #4", found again like the registrations tab.
+export function rosterBlock(registration, { linkLabel = '…' } = {}) {
+  const r = registration || {};
+  const team = r.team || {};
+  const rows = [
+    [`Team #${r.number === undefined || r.number === null ? '' : r.number}`, 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', ''],
+    ['Team Info', team.name || '', r.captainName || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), '', team.vrs || '', team.logo ? sheetLink(team.logo, 'Logo') : '', ''],
+    ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name'],
+    ...BLOCK_SLOT_LABELS.map((label, index) => {
+      const p = r.players?.[index] || {};
+      return [label, p.alias || '', p.discord || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', p.steamId || '', p.fullName || ''];
+    })
+  ];
+  return { key: rows[0][0], keyColumn: 1, keyOnHeader: true, rows };
+}
+
+// Where the ROSTER CHANGE HISTORY box goes on that tab: column L (the blocks are A-I, then the black
+// column J and an empty K), 6 columns wide like Roster Tracking's.
+export const ROSTER_HISTORY_COLUMN = 12;
 
 // Google Sheets' "light green 2".
 export const PAID_GREEN = '#b7e1cd';

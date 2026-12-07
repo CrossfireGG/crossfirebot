@@ -627,7 +627,7 @@ const script = new Function('SpreadsheetApp', 'DriveApp', 'Utilities', 'LockServ
   `${SCRIPT_SOURCE}\nreturn { doPost, rosterBlockRows_, secret: SHARED_SECRET };`)(SpreadsheetApp, DriveApp, Utilities, LockService, ContentService);
 
 // The registration actions an Apps Script deployment from before this feature doesn't know.
-const NEW_ACTIONS = ['registrationSeason', 'registrationSync', 'registrationLogo', 'rosterAddTeam'];
+const NEW_ACTIONS = ['registrationSeason', 'registrationSync', 'registrationLogo', 'rosterAddTeam', 'rosterTabSetup'];
 function scriptFetch({ outdated }) {
   return async (url, init) => {
     const body = JSON.parse(init.body);
@@ -784,7 +784,8 @@ function seasonOptions() {
     vrs_standings: 'https://github.com/ValveSoftware/counter-strike_regional_standings',
     vrs_date: `${closes.getMonth() + 1}/${closes.getDate()}`,
     sheet: `https://docs.google.com/spreadsheets/d/${RNR_ID}/edit?gid=0#gid=0`,
-    team_list: `${PUBLIC_URL}?gid=0#gid=0`
+    team_list: `${PUBLIC_URL}?gid=0#gid=0`,
+    roster_tab: `https://docs.google.com/spreadsheets/d/${RNR_ID}/edit?gid=1001#gid=1001`
   };
 }
 

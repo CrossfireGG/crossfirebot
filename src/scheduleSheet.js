@@ -176,6 +176,14 @@ export class LogOnlyScheduleSheet {
     return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)' };
   }
 
+  async addRosterBlock() {
+    return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)' };
+  }
+
+  async setupRosterTab() {
+    return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)' };
+  }
+
   // Without a sheet there is nothing to look in, so no form is ever confirmed here.
   async lookupPostCastForms(requestIds) {
     this.log.info?.(`Schedule sheet (log-only): cannot look up post-cast forms for ${(requestIds || []).join(', ')}`);
@@ -304,6 +312,23 @@ export class AppsScriptScheduleSheet {
     const { body, ...result } = await this.post('rosterAddTeam', null, entry, { timeoutMs: Math.max(this.timeoutMs, 30_000) });
     if (!result.ok) return result;
     return { ...result, headerRow: body.headerRow ?? null, existing: Boolean(body.existing) };
+  }
+
+  // A paid team's block on the season's roster tab staff made (linked by its gid), painted like the
+  // registrations tab: { spreadsheetId, sheetGid, key, keyColumn, keyOnHeader, rows, look } ->
+  // { row (its Team Info row) }. The same script action as the registrations tab.
+  async addRosterBlock(entry) {
+    const { body, ...result } = await this.post('registrationSync', null, entry, { timeoutMs: Math.max(this.timeoutMs, 30_000) });
+    if (!result.ok) return result;
+    return { ...result, row: body.row ?? null };
+  }
+
+  // Gets the season's roster tab staff made ready: its ROSTER CHANGE HISTORY box is drawn the first
+  // time. { spreadsheetId, sheetGid, column, look } -> { sheetName, created }.
+  async setupRosterTab(entry) {
+    const { body, ...result } = await this.post('rosterTabSetup', null, entry);
+    if (!result.ok) return result;
+    return { ...result, sheetName: body.sheetName || null, created: Boolean(body.created) };
   }
 
   // The crew availability tabs: { tabs: [{ name, values, backgrounds }] }.
