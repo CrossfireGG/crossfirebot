@@ -70,8 +70,9 @@
  *                         Registration #, or the next empty block), a line in that tab's
  *                         REGISTRATION LOG (applied, accepted, paid ... with the time), and
  *                         rewrites the public tab. Discord IDs and SteamID64s are written as text.
- *   "registrationLogo"    saves a team's logo (sent as base64) in a Drive folder of the script
- *                         owner's ("Crossfire Registration Logos" by default), viewable by link.
+ *   "registrationLogo"    saves a team's logo (sent as base64) in a Drive folder, viewable by link:
+ *                         the folder body.folderId (REGISTRATION_LOGO_FOLDER as a folder link), else
+ *                         one called body.folderName ("Crossfire Registration Logos" by default).
  *                         Needs Drive access: Google asks once, when this version is deployed.
  *   "rosterAddTeam"       adds a paid team's block (Team Info, Player Info, Starter 1-5, Sub 1-2,
  *                         Coach) to the roster tab, formatted like the first block, in the first
@@ -1037,21 +1038,36 @@ function setupRegistrationSeason(body) {
 // tab), key, keyColumn, rows (its block), logLine (for the REGISTRATION LOG), publicSpreadsheetId,
 // publicSheetName, publicBlocks (every team on the public tab, in order), templateSpreadsheetId,
 // templateSheetName, linkLabel } -> { row (its Team Info row), created, logged, publicError }.
+// body.sheetGid / body.publicSheetGid (a tab staff made, linked in the setup): that tab, used as it
+// is, instead of the season tab by name. body.statusColumn / statusColor: the Status cell's colour
+// (green once paid; null clears it).
 function syncRegistration(body) {
-  if (!body.spreadsheetId || !body.sheetName) return reply(400, { ok: false, error: 'spreadsheetId and sheetName are required' });
+  if (!body.spreadsheetId || (!body.sheetName && !hasGid_(body.sheetGid))) return reply(400, { ok: false, error: 'spreadsheetId and sheetName (or sheetGid) are required' });
   if (!Array.isArray(body.rows) || body.rows.length !== ROSTER_BLOCK_HEIGHT_) return reply(400, { ok: false, error: 'rows must be one block (' + ROSTER_BLOCK_HEIGHT_ + ' rows)' });
   const linkLabel = String(body.linkLabel || '…');
-  const tab = seasonTab_(SpreadsheetApp.openById(body.spreadsheetId), body.sheetName, 'registrations', body);
-  const result = { ok: true, created: tab.created, row: placeRegistrationBlock_(tab.sheet, body, linkLabel), logged: false };
+  const book = SpreadsheetApp.openById(body.spreadsheetId);
+  let tab;
+  if (hasGid_(body.sheetGid)) {
+    const own = tabByGid_(book, body.sheetGid);
+    if (!own) return reply(404, { ok: false, error: 'the registration tab (gid ' + body.sheetGid + ') is not on the sheet any more: paste its link again in /cf registration step 3' });
+    tab = { sheet: own, created: false };
+  } else {
+    tab = seasonTab_(book, body.sheetName, 'registrations', body);
+  }
+  const row = placeRegistrationBlock_(tab.sheet, body, linkLabel);
+  if (body.statusColumn) tab.sheet.getRange(row, Number(body.statusColumn)).setBackground(body.statusColor || null);
+  const result = { ok: true, created: tab.created, row: row, logged: false };
   if (body.logLine) {
     const box = findRosterHistoryBox(tab.sheet, REGISTRATION_LOG_PATTERN);
     if (box) appendBoxLines_(tab.sheet, box, [{ text: String(body.logLine), link: null }]);
     result.logged = Boolean(box);
   }
-  if (body.publicSheetName && Array.isArray(body.publicBlocks) && body.publicBlocks.length) {
+  if ((body.publicSheetName || hasGid_(body.publicSheetGid)) && Array.isArray(body.publicBlocks) && body.publicBlocks.length) {
     try {
-      const book = SpreadsheetApp.openById(body.publicSpreadsheetId || body.spreadsheetId);
-      writePublicTab_(seasonTab_(book, body.publicSheetName, 'public', body).sheet, body.publicBlocks, linkLabel);
+      const publicBook = SpreadsheetApp.openById(body.publicSpreadsheetId || body.spreadsheetId);
+      const publicTab = hasGid_(body.publicSheetGid) ? tabByGid_(publicBook, body.publicSheetGid) : seasonTab_(publicBook, body.publicSheetName, 'public', body).sheet;
+      if (!publicTab) throw new Error('the public tab (gid ' + body.publicSheetGid + ') is not on the sheet any more');
+      writePublicTab_(publicTab, body.publicBlocks, linkLabel);
     } catch (error) {
       result.publicError = String(error);
     }
@@ -1059,13 +1075,33 @@ function syncRegistration(body) {
   return reply(200, result);
 }
 
-// Saves a team logo in Drive. body: { fileName, mimeType, base64, folderName } -> { id, url }.
+function hasGid_(gid) {
+  return gid !== null && gid !== undefined && gid !== '' && !isNaN(Number(gid));
+}
+
+// The tab with this ID (the gid in its link), or null.
+function tabByGid_(book, gid) {
+  return book.getSheets().filter(function (sheet) { return sheet.getSheetId() === Number(gid); })[0] || null;
+}
+
+// Saves a team logo in Drive. body: { fileName, mimeType, base64, folderId, folderName } -> { id, url }.
+// The folder: body.folderId when given, else the one called body.folderName (made if missing).
 function saveRegistrationLogo(body) {
   const bytes = Utilities.base64Decode(String(body.base64 || ''));
   if (!bytes.length) return reply(400, { ok: false, error: 'no file' });
-  const folderName = String(body.folderName || 'Crossfire Registration Logos');
-  const folders = DriveApp.getFoldersByName(folderName);
-  const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+  let folder = null;
+  if (body.folderId) {
+    try {
+      folder = DriveApp.getFolderById(String(body.folderId));
+    } catch (error) {
+      if (/Required permissions|permission to call/i.test(String(error))) throw error;
+      return reply(404, { ok: false, error: "the logo folder can't be opened: check REGISTRATION_LOGO_FOLDER and that the sheet script's Google account can edit it" });
+    }
+  } else {
+    const folderName = String(body.folderName || 'Crossfire Registration Logos');
+    const folders = DriveApp.getFoldersByName(folderName);
+    folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+  }
   const blob = Utilities.newBlob(bytes, String(body.mimeType || 'image/png'), String(body.fileName || 'logo.png'));
   const file = folder.createFile(blob);
   try {

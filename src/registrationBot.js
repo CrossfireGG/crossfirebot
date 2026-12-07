@@ -51,6 +51,8 @@ import {
   emptyDraft,
   LOGO_RULE,
   logoFileName,
+  logoFolder,
+  gidFromUrl,
   logoImageProblems,
   logoProblem,
   discordTime,
@@ -211,6 +213,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   async function switchRosterAtSeasonStart(settings) {
     const startsAt = Date.parse(settings.seasonStartsAt || '');
     if (!settings.season || !Number.isFinite(startsAt) || now() < startsAt) return;
+    if (seasonSheet(settings.season, settings).ownTab) return; // staff's own sheet has no season roster tab
     if (settings.rosterTab?.season === settings.season || scheduleSheet.mode !== 'apps-script') return;
     const target = seasonSheet(settings.season, settings);
     const before = rosterTabName();
@@ -361,7 +364,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         fileName: logoFileName(season, teamName),
         mimeType: 'image/png',
         base64: bytes.toString('base64'),
-        folderName: config.registrationLogoFolder
+        ...logoFolder(config.registrationLogoFolder)
       });
     } catch (error) {
       return { ok: false, error: error?.message || String(error) };
@@ -791,10 +794,16 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   // Where the season's tabs go. The public tab goes on the public team list sheet when staff linked
   // one (settings.teamListUrl), else REGISTRATION_PUBLIC_SPREADSHEET_ID, else the registration sheet.
   // The registration spreadsheet is the one picked in setup (settings.spreadsheetId), else REGISTRATION_SPREADSHEET_ID.
+  // ownTab: staff linked a tab of their own in step 3 (sheetGid): sign-ups go on it as it is, and the
+  // bot makes no season tabs, adds no roster block when a team pays, and never switches roster changes.
   function seasonSheet(season, settings = {}) {
     const spreadsheetId = settings.spreadsheetId || config.registrationSpreadsheetId;
+    const sheetGid = settings.spreadsheetId ? gidFromUrl(settings.sheetUrl) : null;
     return {
       spreadsheetId,
+      sheetGid,
+      ownTab: sheetGid !== null,
+      publicSheetGid: gidFromUrl(settings.teamListUrl),
       publicSpreadsheetId: spreadsheetIdFromUrl(settings.teamListUrl) || config.registrationPublicSpreadsheetId || spreadsheetId,
       templateSpreadsheetId: config.rosterSpreadsheetId,
       templateSheetName: config.rosterSheetName,
@@ -823,12 +832,16 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       return scheduleSheet.syncRegistration({
         spreadsheetId: target.spreadsheetId,
         sheetName: target.tabs.registrations,
+        sheetGid: target.sheetGid,
         key: block.key,
         keyColumn: block.keyColumn,
         rows: block.rows,
+        statusColumn: block.statusColumn,
+        statusColor: block.statusColor,
         logLine: event ? registrationLogLine(current, event) : '',
         publicSpreadsheetId: target.publicSpreadsheetId,
         publicSheetName: target.tabs.public,
+        publicSheetGid: target.publicSheetGid,
         publicBlocks: publicRegistrationBlocks(await listRegistrations({ season: current.season }), { linkLabel: target.linkLabel }),
         templateSpreadsheetId: target.templateSpreadsheetId,
         templateSheetName: target.templateSheetName,
@@ -1066,10 +1079,11 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       if (settings.cap && counts.accepted + counts.paid > settings.cap) lines.push(`⚠️ That makes ${counts.accepted + counts.paid} accepted or paid teams; the cap is ${settings.cap}.`);
     }
     if (action === 'paid') {
-      // The season's own Roster Tracking tab (made from Roster Tracking if it isn't there yet).
+      // The season's own Roster Tracking tab (made from Roster Tracking if it isn't there yet), unless
+      // staff use their own registration tab: then paying only marks it PAID and lists it publicly.
       const target = seasonSheet(registration.season, await getRegistrationSettings());
       const tab = target.tabs.roster;
-      const roster = await scheduleSheet.addRosterTeam({
+      const roster = target.ownTab ? { ok: true, skipped: true } : await scheduleSheet.addRosterTeam({
         spreadsheetId: target.spreadsheetId,
         sheetName: tab,
         templateSpreadsheetId: target.templateSpreadsheetId,
@@ -1077,7 +1091,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         team: rosterTeamFromRegistration(registration),
         linkLabel: target.linkLabel
       }).catch((error) => ({ ok: false, error: error?.message || String(error) }));
-      lines.push(roster.ok
+      if (!roster.skipped) lines.push(roster.ok
         ? roster.existing
           ? `📋 ${name} was already on the ${tab} tab (row ${roster.headerRow}), so it was left as it is.`
           : `📋 Added ${name} to the ${tab} tab (row ${roster.headerRow}).`
@@ -1273,6 +1287,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   // Makes the season's tabs on the registration spreadsheet (the ones missing): a line for staff.
   async function setupSeasonTabs(season) {
     const target = seasonSheet(season, await getRegistrationSettings());
+    // Staff's own tabs: nothing to make.
+    if (target.ownTab) return "📄 Sign-ups go on the registration tab you linked, and paid teams on the public team list's tab.";
     const result = await queued(async () => scheduleSheet.setupRegistrationSeason({
       ...target,
       blank: {
@@ -1448,7 +1464,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       ? '**Live now:** nothing yet: registration has never been opened.'
       : `**Live now:** ${existing.season} · ${live.open ? 'open' : live.upcoming ? `opens ${discordTime(live.opensMs)}` : 'closed'}${existing.panelChannelId ? ` · panel in <#${existing.panelChannelId}>` : ''}`;
     const steps = STEP_KINDS.map((kind, index) => `${index < setup.step ? '✅' : index === setup.step ? '➡️' : '⬜'} ${index + 1}. ${SETUP_FORMS[kind].name}`).join('   ');
-    const switching = preview.seasonStartsAt && preview.rosterTab?.season !== preview.season
+    const switching = preview.seasonStartsAt && preview.rosterTab?.season !== preview.season && !seasonSheet(preview.season, preview).ownTab
       ? ` · switches to "${seasonTabNames(preview.season).roster}" when the season starts`
       : '';
     const description = [
@@ -1517,8 +1533,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       name: 'Sheets & channels',
       title: 'Step 3 of 3: Sheets & channels',
       fields: [
-        ['sheetUrl', 'Registration sheet (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/… (blank = default)', required: false, max: 300, description: "The season's Registrations and Roster Tracking tabs go here." }],
-        ['teamListUrl', 'Public team list (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…', required: false, max: 300, description: 'A "Registered teams" button on the panel. The public tab goes in this sheet.' }],
+        ['sheetUrl', 'Registration tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Open the tab and copy the address bar. Every sign-up is written on it.' }],
+        ['teamListUrl', 'Public team list tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Paid teams are listed on it. A "Registered teams" button on the panel.' }],
         ['panelChannel', 'Post the Register panel in', { channel: true, description: 'Where captains press Register Your Team.' }],
         ['reviewChannel', 'Staff review sign-ups in', { channel: true, description: 'Accept, Decline and Mark paid happen here.' }]
       ]

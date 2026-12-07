@@ -175,6 +175,7 @@ function makeSheet(name, onTouch = () => {}) {
   };
   sheet.api = {
     getName: () => sheet.name,
+    getSheetId: () => sheet.gid ?? 0,
     setName: (next) => { sheet.name = String(next); return sheet.api; },
     getLastRow: lastRow,
     getLastColumn: lastColumn,
@@ -238,6 +239,8 @@ export function makeBook(id = 'sheet', { onTouch = () => {} } = {}) {
   const add = (name) => {
     if (sheets.some((sheet) => sheet.name === name)) throw exception(`A sheet with the name "${name}" already exists.`);
     const sheet = makeSheet(name, onTouch);
+    // The tab's ID (the gid in its link): 0 for the first tab, as Google does.
+    sheet.gid = sheets.length ? 1000 + sheets.length : 0;
     sheets.push(sheet);
     return sheet;
   };

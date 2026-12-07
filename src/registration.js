@@ -194,14 +194,16 @@ export function settingsLines(settings = {}, now = Date.now()) {
     `**Payment link:** ${settings.paymentLink || '⚠️ not set (needed to accept teams)'}`,
     `**Opens:** ${now < opensMs(settings) ? `${discordTime(opensMs(settings))}; the Register button is off until then` : 'right away'}`,
     `**Closes:** ${settings.closesAt || settings.closesOn ? closesText(settings) : 'no end date'}`,
-    `**Season starts:** ${settings.seasonStartsAt ? `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use this season's Roster Tracking tab` : 'not set (roster changes stay on the current tab)'}`,
-    `**Registration sheet:** ${settings.sheetUrl || 'the default one (REGISTRATION_SPREADSHEET_ID)'}`,
+    `**Season starts:** ${!settings.seasonStartsAt ? 'not set (roster changes stay on the current tab)' : gidFromUrl(settings.sheetUrl) !== null ? `${discordTime(Date.parse(settings.seasonStartsAt))} (nothing switches: your registration sheet has no season roster tab)` : `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use this season's Roster Tracking tab`}`,
+    gidFromUrl(settings.sheetUrl) !== null
+      ? `**Registration tab:** ${settings.sheetUrl} (every sign-up is written on this tab)`
+      : `**Registration sheet:** ${settings.sheetUrl || 'the default one (REGISTRATION_SPREADSHEET_ID)'}`,
     `**Cap:** ${settings.cap ? `${settings.cap} teams` : 'none'}`,
     `**Review channel:** ${settings.reviewChannelId ? `<#${settings.reviewChannelId}>` : 'not set'}`,
     `**Rules:** ${settings.rulesUrl || 'not linked'}`,
     `**VRS standings:** ${settings.vrsUrl || 'not linked'}`,
     `**VRS date:** ${settings.vrsDate ? `${formatLongDate(settings.vrsDate)} (teams give their VRS team as of this date)` : 'not set'}`,
-    `**Public team list:** ${settings.teamListUrl ? `${settings.teamListUrl}${spreadsheetIdFromUrl(settings.teamListUrl) ? ' (the public tab is written there)' : ''}` : 'not linked (the public tab goes on the registration sheet)'}`
+    `**Public team list:** ${settings.teamListUrl ? `${settings.teamListUrl}${gidFromUrl(settings.teamListUrl) !== null ? ' (paid teams are listed on this tab)' : spreadsheetIdFromUrl(settings.teamListUrl) ? ' (the public tab is written there)' : ''}` : 'not linked (the public tab goes on the registration sheet)'}`
   ];
 }
 
@@ -209,6 +211,14 @@ export function settingsLines(settings = {}, now = Date.now()) {
 // link (…/d/e/2PACX…) has no spreadsheet id: it's only shown as a link.
 export function spreadsheetIdFromUrl(url) {
   return String(url || '').match(/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]{20,})/)?.[1] || null;
+}
+
+// The tab a Google Sheet link points at ("…/edit?gid=0#gid=0" -> 0), or null for a link to the
+// whole spreadsheet. A link to a tab means "use this tab as it is".
+export function gidFromUrl(url) {
+  if (!spreadsheetIdFromUrl(url)) return null;
+  const gid = String(url).match(/[#?&]gid=(\d+)/)?.[1];
+  return gid === undefined ? null : Number(gid);
 }
 
 // --- The setup panel (/cf registration on its own) ----------------------------------------------
@@ -349,6 +359,16 @@ export function logoImageProblems(image = {}) {
     problems.push("The logo's background isn't transparent: its corners are filled in. Remove the background and export it as a PNG with transparency.");
   }
   return problems;
+}
+
+// REGISTRATION_LOGO_FOLDER: a Drive folder link (or its ID), or a folder name the sheet script
+// finds (or makes) in its account's Drive. -> { folderId, folderName }.
+export const DEFAULT_LOGO_FOLDER = 'Crossfire Registration Logos';
+export function logoFolder(setting) {
+  const text = String(setting || '').trim();
+  const id = text.match(/\/folders\/([A-Za-z0-9_-]{10,})/)?.[1] || (/^[A-Za-z0-9_-]{25,}$/.test(text) ? text : null);
+  if (id) return { folderId: id, folderName: DEFAULT_LOGO_FOLDER };
+  return { folderId: null, folderName: text || DEFAULT_LOGO_FOLDER };
 }
 
 // "Crossfire Season 8 - Team Name.png"
@@ -630,7 +650,7 @@ export function registrationBlock(registration, { linkLabel = '…' } = {}) {
     pad([
       'Team Info', team.name || '', r.captainName || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), '', team.vrs || '', '', logo,
       r.number === undefined || r.number === null ? '' : String(r.number),
-      statusLabel(r),
+      statusLabel(r).toUpperCase(),
       formatEastern(r.submittedAt),
       formatEastern(r.acceptedAt),
       formatEastern(r.paidAt),
@@ -648,8 +668,12 @@ export function registrationBlock(registration, { linkLabel = '…' } = {}) {
       return pad([label, p.alias || '', p.discord || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', p.steamId || '', p.fullName || '', p.discordId || '', birthDateText(p.dob)]);
     })
   ];
-  return { key: rows[1][9], keyColumn: 10, rows };
+  // The Status cell (K on the Team Info row) turns green once the team has paid.
+  return { key: rows[1][9], keyColumn: 10, rows, statusColumn: 11, statusColor: r.status === 'paid' ? PAID_GREEN : null };
 }
+
+// Google Sheets' "light green 2".
+export const PAID_GREEN = '#b7e1cd';
 
 // Shown on the public tab: everyone who signed up and hasn't been declined or withdrawn.
 export const PUBLIC_STATUSES = ['waitlist', 'accepted', 'paid'];
@@ -671,10 +695,13 @@ export function publicRegistrationBlock(registration, { linkLabel = '…' } = {}
   ];
 }
 
+// The public tab (the public record) lists the teams that have paid.
+export const PUBLIC_RECORD_STATUSES = ['paid'];
+
 // Every block on the public tab, in sign-up order (a block of labels when there are none yet).
 export function publicRegistrationBlocks(registrations = [], options = {}) {
   const shown = registrations
-    .filter((registration) => PUBLIC_STATUSES.includes(registration.status))
+    .filter((registration) => PUBLIC_RECORD_STATUSES.includes(registration.status))
     .sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
   return shown.length ? shown.map((registration) => publicRegistrationBlock(registration, options)) : [publicRegistrationBlock(null, options)];
 }

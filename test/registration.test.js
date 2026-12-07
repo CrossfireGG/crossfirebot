@@ -10,6 +10,8 @@ import {
   draftProblems,
   emptyDraft,
   logoFileName,
+  logoFolder,
+  gidFromUrl,
   logoProblem,
   panelCard,
   parseBirthDate,
@@ -214,6 +216,42 @@ test('logos: PNGs up to 8 MB, named after the season and team', () => {
   assert.equal(logoFileName('Crossfire Season 8', 'A/B: Team?'), 'Crossfire Season 8 - A B Team.png');
 });
 
+test('logos: REGISTRATION_LOGO_FOLDER is a Drive folder link, its ID, or a folder name', () => {
+  const id = '1NFrLdnMxWHI-MIYhUGjeQk-qmDxZD814';
+  assert.deepEqual(logoFolder(`https://drive.google.com/drive/u/1/folders/${id}`), { folderId: id, folderName: 'Crossfire Registration Logos' });
+  assert.deepEqual(logoFolder(`https://drive.google.com/drive/folders/${id}?usp=sharing`), { folderId: id, folderName: 'Crossfire Registration Logos' });
+  assert.deepEqual(logoFolder(id), { folderId: id, folderName: 'Crossfire Registration Logos' });
+  assert.deepEqual(logoFolder('Season 8 Logos'), { folderId: null, folderName: 'Season 8 Logos' });
+  assert.deepEqual(logoFolder(''), { folderId: null, folderName: 'Crossfire Registration Logos' });
+});
+
+test('sheet script: a logo goes in the folder given by ID, else the one with the name', () => {
+  const folders = [{ id: 'season8folder', name: 'Season 8 Logos', files: [] }];
+  const folderApi = (folder) => ({
+    createFile: (blob) => { folder.files.push(blob.name); return { getId: () => `file${folder.files.length}`, getUrl: () => `https://drive.google.com/file/d/file${folder.files.length}/view`, setSharing: () => {} }; }
+  });
+  globalThis.DriveApp = {
+    Access: { ANYONE_WITH_LINK: 'A' },
+    Permission: { VIEW: 'V' },
+    getFolderById: (id) => { const folder = folders.find((entry) => entry.id === id); if (!folder) throw new Error('No item with the given ID could be found, or you do not have permission to access it.'); return folderApi(folder); },
+    getFoldersByName: (name) => { const list = folders.filter((entry) => entry.name === name); let i = 0; return { hasNext: () => i < list.length, next: () => folderApi(list[i++]) }; },
+    createFolder: (name) => { const folder = { id: `made${folders.length}`, name, files: [] }; folders.push(folder); return folderApi(folder); }
+  };
+  globalThis.Utilities = { base64Decode: (text) => [...Buffer.from(text, 'base64')], newBlob: (bytes, mime, name) => ({ bytes, mime, name }) };
+  globalThis.ContentService = { createTextOutput: (text) => ({ setMimeType: () => ({ text }), text }), MimeType: { JSON: 'json' } };
+  const source = fs.readFileSync(new URL('../docs/schedule-log-apps-script.gs', import.meta.url), 'utf8');
+  const { saveRegistrationLogo } = new Function(`${source}; return { saveRegistrationLogo };`)();
+  const save = (body) => JSON.parse(saveRegistrationLogo({ mimeType: 'image/png', base64: Buffer.from('png').toString('base64'), ...body }).text);
+
+  assert.equal(save({ fileName: 'A.png', folderId: 'season8folder', folderName: 'Crossfire Registration Logos' }).ok, true);
+  assert.deepEqual(folders.map((folder) => [folder.name, folder.files]), [['Season 8 Logos', ['A.png']]], 'no folder made by name');
+  const missing = save({ fileName: 'B.png', folderId: 'gone' });
+  assert.deepEqual([missing.ok, missing.status], [false, 404]);
+  assert.match(missing.error, /logo folder can't be opened/);
+  assert.equal(save({ fileName: 'C.png', folderName: 'Crossfire Registration Logos' }).ok, true);
+  assert.deepEqual(folders.at(-1), { id: 'made1', name: 'Crossfire Registration Logos', files: ['C.png'] });
+});
+
 test('the form lists what is still needed; a logo that could not be saved does not block it', () => {
   const draft = emptyDraft('S8', 'u1');
   assert.deepEqual(draftMissing(draft), ['team details', 'team logo', 'Starter 1', 'Starter 2', 'Starter 3', 'Starter 4', 'Starter 5']);
@@ -295,7 +333,9 @@ test("the registrations tab block: Roster Tracking's columns, then the registrat
   assert.deepEqual(team[header.indexOf('FACEIT')], { text: 'faceit.com/...', url: `https://www.faceit.com/en/teams/${TEAM_ID}` });
   assert.deepEqual(team[header.indexOf('Logo')], { text: 'Logo', url: 'https://drive.google.com/file/d/LOGO/view' });
   assert.equal(at('Registration #'), '4');
-  assert.equal(at('Status'), 'Paid');
+  assert.equal(at('Status'), 'PAID');
+  assert.deepEqual([block.statusColumn, block.statusColor], [11, '#b7e1cd'], 'the Status cell (K) turns green once paid');
+  assert.equal(registrationBlock({ ...registration, status: 'accepted' }).statusColor, null);
   assert.equal(at('Applied'), 'Dec 5, 2026, 12:00 PM ET', 'when the team applied, Eastern');
   assert.equal(at('Accepted'), 'Dec 5, 2026, 9:30 PM ET');
   assert.equal(at('Paid'), 'Dec 7, 2026, 10:05 AM ET');
@@ -313,7 +353,7 @@ test("the registrations tab block: Roster Tracking's columns, then the registrat
   assert.deepEqual(seasonTabNames('Crossfire Season 8'), { registrations: 'Crossfire Season 8 Registrations', public: 'Crossfire Season 8 Registrations (Public)', roster: 'Crossfire Season 8 Roster Tracking' });
 });
 
-test('the public tab: active teams in sign-up order, nothing private on it', () => {
+test('the public tab: paid teams in sign-up order, nothing private on it', () => {
   const signUp = (number, status, name, extra = {}) => ({
     ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: '100000000000000002', captainName: 'cap', registrantId: 'r', registrantName: 'cap', nowIso: '2026-12-05T17:00:00.000Z' }),
     id: `reg${number}`,
@@ -321,12 +361,12 @@ test('the public tab: active teams in sign-up order, nothing private on it', () 
     status,
     ...extra
   });
-  const all = [signUp(3, 'paid', 'Gamma'), signUp(1, 'waitlist', 'Alpha'), signUp(2, 'declined', 'Beta', { declineReason: 'full' }), signUp(4, 'withdrawn', 'Delta'), signUp(5, 'accepted', 'Echo')];
+  const all = [signUp(3, 'paid', 'Gamma'), signUp(1, 'paid', 'Alpha'), signUp(6, 'waitlist', 'Foxtrot'), signUp(2, 'declined', 'Beta', { declineReason: 'full' }), signUp(4, 'withdrawn', 'Delta'), signUp(5, 'accepted', 'Echo')];
   const blocks = publicRegistrationBlocks(all, { linkLabel: '…' });
-  assert.deepEqual(blocks.map((block) => block[1][1]), ['Alpha', 'Gamma', 'Echo'], 'declined and withdrawn teams are left off');
+  assert.deepEqual(blocks.map((block) => block[1][1]), ['Alpha', 'Gamma'], 'only teams that have paid: not the waitlist, accepted, declined or withdrawn');
   const [header, team, players, starter1] = blocks[0];
   assert.deepEqual(header, ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied']);
-  assert.deepEqual([team[2], team[7], team[8]], ['p2', 'Waitlist', 'Dec 5, 2026, 12:00 PM ET'], "the captain by their IGN, the status and when they applied");
+  assert.deepEqual([team[2], team[7], team[8]], ['p2', 'Paid', 'Dec 5, 2026, 12:00 PM ET'], "the captain by their IGN, the status and when they applied");
   assert.deepEqual(players, ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', '']);
   assert.deepEqual([starter1[0], starter1[1], starter1[5]], ['Starter 1:', 'p1', 'United States']);
   const text = JSON.stringify(blocks);
@@ -536,6 +576,8 @@ test('sheet script: sign-ups go in blocks with their times, the log gets a line,
       key: block.key,
       keyColumn: block.keyColumn,
       rows: block.rows,
+      statusColumn: block.statusColumn,
+      statusColor: block.statusColor,
       logLine: registrationLogLine(registration, event),
       publicSheetName: TABS.public,
       publicBlocks: publicRegistrationBlocks(all)
@@ -545,7 +587,7 @@ test('sheet script: sign-ups go in blocks with their times, the log gets a line,
   const bravo = signUp(2, 'Bravo');
   assert.deepEqual([sync(alpha, [alpha], 'submitted').row, sync(bravo, [alpha, bravo], 'submitted').row], [2, 14], 'the first empty block, then a new one');
   let regs = books.rnr.text(TABS.registrations);
-  assert.deepEqual([regs[1][1], regs[1][9], regs[1][10], regs[1][11]], ['Alpha', '1', 'Waitlist', 'Dec 5, 2026, 12:00 PM ET'], 'Team, Registration #, Status, Applied');
+  assert.deepEqual([regs[1][1], regs[1][9], regs[1][10], regs[1][11]], ['Alpha', '1', 'WAITLIST', 'Dec 5, 2026, 12:00 PM ET'], 'Team, Registration #, Status, Applied');
   assert.deepEqual([regs[13][1], regs[13][11]], ['Bravo', 'Dec 6, 2026, 12:00 PM ET']);
   assert.equal(books.rnr.cell(TABS.registrations, 4, 8).v, '76561198000000001', 'SteamID64 kept as text, every digit');
   assert.equal(books.rnr.cell(TABS.registrations, 4, 10).v, '100000000000000001', 'Discord ID too');
@@ -560,11 +602,17 @@ test('sheet script: sign-ups go in blocks with their times, the log gets a line,
   const last = sync(declined, [accepted, declined], 'decline');
   assert.deepEqual([last.row, last.logged], [14, true]);
   regs = books.rnr.text(TABS.registrations);
-  assert.deepEqual([regs[1][10], regs[1][12], regs[13][10], regs[13][16]], ['Accepted', 'Dec 8, 2026, 10:00 AM ET', 'Declined', 'Full']);
+  assert.deepEqual([regs[1][10], regs[1][12], regs[13][10], regs[13][16]], ['ACCEPTED', 'Dec 8, 2026, 10:00 AM ET', 'DECLINED', 'Full']);
   assert.equal(regs[4][22], 'Dec 8, 2026, 11:00 AM ET · #2 Bravo · Declined: Full · by staffer');
+  assert.equal(books.rnr.text(TABS.public)[1][1], '', 'nobody has paid: nobody on the public tab');
+
+  // Alpha pays: PAID in green on the registrations tab, and onto the public tab.
+  const paid = { ...accepted, status: 'paid', paidAt: '2026-12-09T15:00:00.000Z', statusChangedAt: '2026-12-09T15:00:00.000Z' };
+  assert.equal(sync(paid, [paid, declined], 'paid').row, 2);
+  assert.deepEqual([books.rnr.text(TABS.registrations)[1][10], bg(books, TABS.registrations, 2, 11)], ['PAID', '#b7e1cd']);
   const pub = books.rnr.text(TABS.public);
-  assert.deepEqual([pub[1][1], pub[1][2], pub[1][7], pub[1][8]], ['Alpha', 'p1', 'Accepted', 'Dec 5, 2026, 12:00 PM ET']);
-  assert.equal(pub.length, 11, 'Bravo\'s block is gone');
+  assert.deepEqual([pub[1][1], pub[1][2], pub[1][7], pub[1][8]], ['Alpha', 'p1', 'Paid', 'Dec 5, 2026, 12:00 PM ET']);
+  assert.equal(pub.length, 11, 'one team');
   assert.ok(!JSON.stringify(pub).includes('76561198000000001') && !JSON.stringify(pub).includes('cap@example.com'));
 });
 
@@ -586,11 +634,46 @@ test('sheet script: a tab staff emptied completely starts again at the top', () 
     const tab = books.rnr.getSheetByName(name);
     tab.getRange(1, 1, tab.getMaxRows(), tab.getMaxColumns()).clear();
   }
-  const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 1, status: 'waitlist' };
+  const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 1, status: 'paid' };
   const block = registrationBlock(registration);
   const result = call('syncRegistration', { sheetName: TABS.registrations, key: block.key, keyColumn: block.keyColumn, rows: block.rows, publicSheetName: TABS.public, publicBlocks: publicRegistrationBlocks([registration]) });
   assert.deepEqual([result.ok, result.row, result.publicError], [true, 2, undefined]);
   assert.deepEqual([books.rnr.text(TABS.registrations)[1][1], books.rnr.text(TABS.public)[1][1]], ['Alpha', 'Alpha']);
+});
+
+test('sheet script: tabs staff made, linked by their gid, are used as they are', () => {
+  const { books, call } = seasonScript();
+  const regTab = books.rnr.insertSheet('S8 Registration');
+  const pubTab = books.rnr.insertSheet('Public Record');
+  const signUp = (number, name, status) => ({ ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: `reg${number}`, number, status });
+  const sync = (registration, all) => {
+    const block = registrationBlock(registration);
+    return call('syncRegistration', { sheetGid: regTab.getSheetId(), key: block.key, keyColumn: block.keyColumn, rows: block.rows, statusColumn: block.statusColumn, statusColor: block.statusColor, logLine: 'x', publicSheetGid: pubTab.getSheetId(), publicBlocks: publicRegistrationBlocks(all) });
+  };
+  const alpha = signUp(1, 'Alpha', 'waitlist');
+  const bravo = signUp(2, 'Bravo', 'paid');
+  assert.deepEqual([sync(alpha, [alpha]).row, sync(bravo, [alpha, bravo]).row], [2, 14], 'block after block on the empty tab');
+  assert.deepEqual(books.rnr.sheets.map((sheet) => sheet.name), ['S8 Registration', 'Public Record'], 'no season tabs made');
+  const regs = books.rnr.text('S8 Registration');
+  assert.deepEqual([regs[1][1], regs[1][10], regs[13][1], regs[13][10]], ['Alpha', 'WAITLIST', 'Bravo', 'PAID']);
+  assert.deepEqual([bg(books, 'S8 Registration', 2, 11), bg(books, 'S8 Registration', 14, 11)], [null, '#b7e1cd'], 'only the paid team is green');
+  assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Bravo'], 'paid teams only');
+  // Alpha pays later: green too, and on the public record in sign-up order.
+  const alphaPaid = { ...alpha, status: 'paid' };
+  assert.equal(sync(alphaPaid, [alphaPaid, bravo]).row, 2);
+  assert.equal(bg(books, 'S8 Registration', 2, 11), '#b7e1cd');
+  assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Alpha', 'Bravo']);
+  // A tab that was deleted: says so.
+  const gone = call('syncRegistration', { sheetGid: 4242, key: '1', keyColumn: 10, rows: registrationBlock(alpha).rows });
+  assert.equal(gone.ok, false);
+  assert.match(gone.error, /registration tab \(gid 4242\) is not on the sheet any more/);
+});
+
+test('sheet links: a link to one tab carries its gid', () => {
+  assert.equal(gidFromUrl('https://docs.google.com/spreadsheets/d/1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M/edit?gid=0#gid=0'), 0);
+  assert.equal(gidFromUrl('https://docs.google.com/spreadsheets/d/1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M/edit#gid=123456789'), 123456789);
+  assert.equal(gidFromUrl('https://docs.google.com/spreadsheets/d/1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M/edit'), null, 'the whole spreadsheet');
+  assert.equal(gidFromUrl('https://example.com/?gid=4'), null, 'not a Google Sheet');
 });
 
 test('sheet script: without access to Roster Tracking the season tabs are made plain', () => {

@@ -594,6 +594,12 @@ const DriveApp = {
     let index = 0;
     return { hasNext: () => index < list.length, next: () => folderApi(list[index++]) };
   },
+  getFolderById: (id) => {
+    if (trouble.driveDenied) throw denied('getFolderById');
+    const folder = drive.folders.find((entry) => entry.id === id);
+    if (!folder) throw exception(`No item with the given ID could be found, or you do not have permission to access it. (${id})`);
+    return folderApi(folder);
+  },
   createFolder: (name) => {
     if (trouble.driveDenied) throw denied('createFolder');
     const folder = { id: `folder${drive.folders.length + 1}`, name };

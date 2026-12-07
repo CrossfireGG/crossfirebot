@@ -283,7 +283,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   assert.equal(sheet.rows.at(-1).publicSheetName, 'Crossfire Season 8 Registrations (Public)');
   assert.equal(sheet.rows.at(-1).logLine, 'Dec 5, 2026, 12:00 PM ET · #1 Alpha · Applied · by alphacap', 'the time they applied, in the REGISTRATION LOG');
   assert.equal(sheet.rows.at(-1).rows[1][11], 'Dec 5, 2026, 12:00 PM ET', 'and in the Applied column');
-  assert.deepEqual(sheet.rows.at(-1).publicBlocks.map((block) => block[1][1]), ['Alpha']);
+  assert.deepEqual(sheet.rows.at(-1).publicBlocks.map((block) => block[1][1]), [''], 'not paid yet: not on the public record');
   const card = channels.review.sent[0];
   assert.deepEqual(buttonIds(card.payload), [`reg_accept:${saved.id}`, `reg_decline:${saved.id}`]);
   assert.match(dms.at(-1).content, /on the waitlist/);
@@ -311,7 +311,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   await registration.handleComponent(pressedAgain);
   assert.match(pressedAgain.log.replies[0].content, /Copy this: `Alpha - 200000000000000001`/, 'also when they press Register again');
   assert.deepEqual(buttonIds(accept.log.edits[0]), [`reg_paid:${saved.id}`, `reg_decline:${saved.id}`]);
-  assert.equal(sheet.rows.at(-1).rows[1][10], 'Accepted');
+  assert.equal(sheet.rows.at(-1).rows[1][10], 'ACCEPTED');
   assert.match(sheet.rows.at(-1).logLine, / · #1 Alpha · Accepted · by /);
 
   // Mark paid: onto the roster tab, captain role, panel count.
@@ -739,6 +739,52 @@ test('registration: staff delete the season from the setup panel', async () => {
   // A new season under the same name starts at #1 again.
   await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 21' } }));
   assert.match(channels.panel.sent.at(-1).payload.embeds[0].description, /Entry is \*\*\$200\*\*/);
+});
+
+test('registration: tabs staff made (linked in step 3) are used as they are', async () => {
+  let clock = NOW;
+  const { registration, channels, sheet, config } = setup({ now: () => clock });
+  const regTab = 'https://docs.google.com/spreadsheets/d/1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M/edit?gid=0#gid=0';
+  const publicTab = 'https://docs.google.com/spreadsheets/d/18LwNY0GN7bSfNbiieH3toj7BaH-q_CK2Cj8tOZUEDwk/edit?gid=0#gid=0';
+  const made = sheet.seasons.length;
+  const open = interaction({ user: staff, channel: channels.panel, options: { season: 'Crossfire Season 23', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, sheet: regTab, team_list: publicTab, season_starts: '1/20 7pm' } });
+  await registration.openSeason(open);
+  assert.equal(sheet.seasons.length, made, 'no season tabs are made');
+  assert.match(open.log.edits.at(-1).content, /📄 Sign-ups go on the registration tab you linked, and paid teams on the public team list's tab\./);
+
+  // A team signs up: its block goes on the linked tab (by gid), the public record gets nobody yet.
+  const cap = { id: '200000000000000031', username: 'echocap', bot: false };
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
+  await registration.handleComponent(interaction({
+    customId: 'reg_team_new', modal: true, user: cap,
+    text: { teamName: 'Echo', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'Echo' },
+    files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] }
+  }));
+  for (let n = 31; n <= 35; n += 1) await addPlayer(registration, n - 31, n, { by: cap });
+  await registration.handleComponent(interaction({ customId: 'reg_final', modal: true, user: cap, text: { contactEmail: 'e@example.com', paypalEmail: 'e@example.com' }, checks: { agree: ['rules', 'fee'] } }));
+  const submitted = sheet.rows.at(-1);
+  assert.deepEqual([submitted.spreadsheetId, submitted.sheetGid, submitted.publicSpreadsheetId, submitted.publicSheetGid], ['1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M', 0, '18LwNY0GN7bSfNbiieH3toj7BaH-q_CK2Cj8tOZUEDwk', 0]);
+  assert.deepEqual([submitted.rows[1][10], submitted.statusColor], ['WAITLIST', null]);
+  assert.deepEqual(submitted.publicBlocks.map((block) => block[1][1]), ['']);
+
+  // Accepted, then paid: PAID in green and on the public record; no roster block is added anywhere.
+  const [saved] = await store.listRegistrations({ season: 'Crossfire Season 23' });
+  await registration.handleComponent(interaction({ customId: `reg_accept:${saved.id}`, user: staff, member: { staff: true } }));
+  const rosterCalls = sheet.roster.length;
+  const paid = interaction({ customId: `reg_paid:${saved.id}`, user: staff, member: { staff: true } });
+  await registration.handleComponent(paid);
+  assert.equal(sheet.roster.length, rosterCalls, 'no Roster Tracking block');
+  assert.doesNotMatch(JSON.stringify(paid.log), /Roster Tracking tab/);
+  const after = sheet.rows.at(-1);
+  assert.deepEqual([after.rows[1][10], after.statusColumn, after.statusColor], ['PAID', 11, '#b7e1cd']);
+  assert.deepEqual(after.publicBlocks.map((block) => block[1][1]), ['Echo']);
+
+  // The season start passes: roster changes stay where they are.
+  clock = Date.parse('2027-01-21T01:00:00Z');
+  await registration.tick();
+  assert.equal(config.rosterSheetName, 'Roster Tracking');
+  assert.equal((await store.getRegistrationSettings()).rosterTab ?? null, null);
+  await store.saveRegistrationSettings({ sheetUrl: '', spreadsheetId: null, teamListUrl: '', seasonStartsAt: null });
 });
 
 test('registration: the rules link starts as CROSSFIRE_RULES_URL', async () => {
