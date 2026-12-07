@@ -48,6 +48,38 @@ export function emptyDraft(season, userId) {
   return { season, userId, team: {}, players: SLOT_LABELS.map(() => null), pending: null, contactEmail: '', paypalEmail: '', captainId: null };
 }
 
+// Staff's "Fill with test answers" (live testing): a made-up team and 5 starters that pass every
+// check, different each time (tag) so they never clash with each other. Every name says TEST.
+// -> { team (no logo), players, contactEmail, paypalEmail, captainInput }.
+export function testDraftAnswers(tag = String(Date.now()).slice(-4)) {
+  const code = String(tag).replace(/[^0-9a-z]/gi, '').slice(-6) || '0000';
+  const digits = String(code).replace(/\D/g, '').padStart(4, '0').slice(-4);
+  const hex = Array.from(code.toLowerCase()).map((char) => char.charCodeAt(0).toString(16)).join('').padEnd(12, '0').slice(0, 12);
+  const team = {
+    name: `TEST Team ${code}`,
+    faceitTeamId: `00000000-0000-4000-8000-${hex}`,
+    faceitUrl: `https://www.faceit.com/en/teams/00000000-0000-4000-8000-${hex}`,
+    twitter: '',
+    vrs: 'N/A',
+    faceitName: null
+  };
+  const players = SLOT_LABELS.map((label, index) => (index < STARTER_COUNT
+    ? {
+        twitter: '',
+        alias: `test${code}_${index + 1}`,
+        fullName: `Test Player ${index + 1}`,
+        discord: `cftest_${code}_${index + 1}`.toLowerCase(),
+        discordId: null,
+        nationality: 'United States',
+        faceit: `https://www.faceit.com/en/players/test${code}_${index + 1}`,
+        hltv: '',
+        steamId: `7656119${digits}${String(index + 1).padStart(6, '0')}`,
+        dob: `200${index}-0${index + 1}-1${index}`
+      }
+    : null));
+  return { team, players, contactEmail: 'test@example.com', paypalEmail: 'test-paypal@example.com', captainInput: '' };
+}
+
 // --- Settings (/cf registration) -----------------------------------------------------------------
 
 // A time in Discord's own format: each person sees it in their time zone, with a countdown.

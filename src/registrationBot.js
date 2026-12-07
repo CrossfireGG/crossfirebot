@@ -32,7 +32,7 @@ import { countryFromText } from './countries.js';
 import { formatLongDate } from './season.js';
 import { normalizeHandle } from './socialInfo.js';
 import { findOrCreateRole } from './sheetRoles.js';
-import { readPng } from './pngImage.js';
+import { readPng, writePng } from './pngImage.js';
 import {
   ACTIVE_STATUSES,
   STATUS_INFO,
@@ -49,6 +49,7 @@ import {
   draftMissing,
   draftProblems,
   emptyDraft,
+  testDraftAnswers,
   LOGO_RULE,
   logoFileName,
   logoFolder,
@@ -100,6 +101,14 @@ import {
 } from './store.js';
 
 const noPings = { parse: [] };
+
+// The test logo for 🧪 Fill with test answers: an orange ring on a transparent 500 × 500 PNG.
+function testLogo() {
+  return writePng(500, 500, (x, y) => {
+    const distance = Math.hypot(x - 249.5, y - 249.5);
+    return distance > 150 && distance < 220 ? [242, 140, 40, 255] : [0, 0, 0, 0];
+  });
+}
 
 export function createRegistration({ client, config, faceit = null, scheduleSheet, isStaff = () => false, now = () => Date.now() }) {
   const nowIso = () => new Date(now()).toISOString();
@@ -275,6 +284,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       button('reg_discard', 'Discard', ButtonStyle.Danger),
       ...linkButtons(settings)
     ));
+    if (draft.tester) components.push(row(button('reg_testfill', 'Fill with test answers', ButtonStyle.Secondary, { emoji: '🧪' })));
     return { content: notice ? String(notice).slice(0, 2000) : '', embeds: [embed], components, allowedMentions: noPings };
   }
 
@@ -318,8 +328,12 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     }
     let draft = await getRegistrationDraft(interaction.user.id);
     if (!draft || draft.season !== settings.season) draft = await updateRegistrationDraft(interaction.user.id, () => emptyDraft(settings.season, interaction.user.id));
-    // A new sign-up goes straight to the team form; one already started shows where it's at.
-    if (!teamDetailsDone(draft.team || {})) {
+    // Staff get the 🧪 Fill with test answers button, so they can try the whole sign-up live.
+    const tester = isStaff(interaction.member);
+    if (Boolean(draft.tester) !== tester) draft = await saveDraft(interaction.user.id, (current) => ({ ...current, tester }));
+    // A new sign-up goes straight to the team form (staff: the form, for the test button); one
+    // already started shows where it's at.
+    if (!teamDetailsDone(draft.team || {}) && !tester) {
       const title = `${settings.season} Registration`;
       await interaction.showModal(teamModal(draft.team || {}, 'reg_team_new', title.length <= 45 ? title : 'Team registration', settings));
       return;
@@ -360,15 +374,52 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       const bytes = Buffer.from(await response.arrayBuffer());
       const problems = logoImageProblems(readPng(bytes));
       if (problems.length) return { ok: false, problems };
-      return await scheduleSheet.saveRegistrationLogo({
-        fileName: logoFileName(season, teamName),
-        mimeType: 'image/png',
-        base64: bytes.toString('base64'),
-        ...logoFolder(config.registrationLogoFolder)
-      });
+      return await saveLogoBytes(bytes, season, teamName);
     } catch (error) {
       return { ok: false, error: error?.message || String(error) };
     }
+  }
+
+  function saveLogoBytes(bytes, season, teamName) {
+    return scheduleSheet.saveRegistrationLogo({
+      fileName: logoFileName(season, teamName),
+      mimeType: 'image/png',
+      base64: bytes.toString('base64'),
+      ...logoFolder(config.registrationLogoFolder)
+    });
+  }
+
+  // 🧪 Fill with test answers (staff only): the team, a logo and 5 starters filled in at once, so
+  // staff can press Review & submit and try the rest live (the sheet, the review card, Accept, Mark
+  // paid). The logo is a plain 500 × 500 PNG saved in the logo folder like any team's.
+  async function testFill(interaction) {
+    if (!isStaff(interaction.member)) {
+      await interaction.reply({ content: 'Only staff can fill the form with test answers.', ephemeral: true });
+      return;
+    }
+    await interaction.deferUpdate();
+    const context = await formContext(interaction);
+    if (!context) return;
+    const { settings } = context;
+    const answers = testDraftAnswers();
+    const team = { ...answers.team };
+    const notes = [`🧪 Filled in **${team.name}** with 5 test players (no Discord accounts, so nobody gets roles but you as captain).`];
+    try {
+      const saved = await saveLogoBytes(testLogo(), settings.season, team.name);
+      if (saved.ok && saved.url) {
+        Object.assign(team, { logo: saved.url, logoId: saved.id || null, logoError: false });
+        notes.push(`🖼️ Test logo saved in the logo folder: ${saved.url}`);
+      } else {
+        team.logoError = true;
+        notes.push(`⚠️ Couldn't save the test logo (${saved.error || 'unknown error'}). Real captains would see this too: check the logo folder and the sheet script.`);
+      }
+    } catch (error) {
+      team.logoError = true;
+      notes.push(`⚠️ Couldn't save the test logo (${error?.message || error}).`);
+    }
+    notes.push('Next: **Review & submit**, tick both boxes and submit. Then try Accept and Mark paid on the review card. Decline or withdraw it (or Delete season) to test again.');
+    const draft = await saveDraft(interaction.user.id, (current) => ({ ...current, ...answers, team, pending: null }));
+    await interaction.editReply(wizardPayload(draft, settings, notes.join('\n')));
   }
 
   async function teamSubmitted(interaction) {
@@ -1662,6 +1713,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       case 'reg_review': return showFinalModal(interaction);
       case 'reg_final': return finalSubmitted(interaction);
       case 'reg_discard': return confirmDiscard(interaction);
+      case 'reg_testfill': return testFill(interaction);
       case 'reg_discardyes': return discard(interaction);
       case 'reg_withdraw': return confirmWithdraw(interaction, arg);
       case 'reg_withdrawyes': return withdraw(interaction, arg);

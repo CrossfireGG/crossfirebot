@@ -741,6 +741,53 @@ test('registration: staff delete the season from the setup panel', async () => {
   assert.match(channels.panel.sent.at(-1).payload.embeds[0].description, /Entry is \*\*\$200\*\*/);
 });
 
+test('registration: staff fill the form with test answers in one press, then submit it live', async () => {
+  const { registration, channels, sheet } = setup();
+  await registration.openSeason(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 22', fee: '$200', payment_link: 'https://paypal.me/cf', closes: '1/15', review_channel: { id: 'review' } } }));
+  const by = { user: staff, member: { staff: true } };
+
+  // A captain goes straight to the team form, with no test button anywhere.
+  const captainStart = interaction({ customId: 'reg_start' });
+  await registration.handleComponent(captainStart);
+  assert.equal(captainStart.log.modals.length, 1);
+  const sneaky = interaction({ customId: 'reg_testfill' });
+  await registration.handleComponent(sneaky);
+  assert.match(sneaky.log.replies[0].content, /Only staff/);
+  assert.equal((await store.getRegistrationDraft(captain.id)).team.name, undefined);
+
+  // Staff get the form, with 🧪 Fill with test answers.
+  const start = interaction({ ...by, customId: 'reg_start' });
+  await registration.handleComponent(start);
+  assert.equal(start.log.modals.length, 0);
+  assert.ok(buttonIds(start.log.replies[0]).includes('reg_testfill'));
+  const fill = interaction({ ...by, customId: 'reg_testfill' });
+  await registration.handleComponent(fill);
+  const filled = fill.log.edits.at(-1);
+  assert.match(filled.content, /🧪 Filled in \*\*TEST Team \w+\*\* with 5 test players/);
+  assert.match(filled.content, /Test logo saved in the logo folder/);
+  const review = filled.components.flatMap((row) => row.components).find((component) => component.custom_id === 'reg_review');
+  assert.equal(review.disabled, false, 'Review & submit is on');
+  assert.equal(sheet.logos.length, 1);
+  assert.match(sheet.logos[0].fileName, /TEST Team/);
+  const { readPng } = await import('../src/pngImage.js');
+  const { logoImageProblems } = await import('../src/registration.js');
+  assert.deepEqual(logoImageProblems(readPng(Buffer.from(sheet.logos[0].base64, 'base64'))), [], 'the test logo passes the logo rules');
+
+  // The final form has the test emails in; tick the boxes and submit.
+  const final = interaction({ ...by, customId: 'reg_review' });
+  await registration.handleComponent(final);
+  const values = Object.fromEntries(final.log.modals[0].components.map((part) => [part.component?.custom_id, part.component?.value]));
+  assert.deepEqual([values.contactEmail, values.paypalEmail], ['test@example.com', 'test-paypal@example.com']);
+  const submit = interaction({ ...by, customId: 'reg_final', modal: true, text: { contactEmail: values.contactEmail, paypalEmail: values.paypalEmail, captain: '' }, checks: { agree: ['rules', 'fee'] } });
+  await registration.handleComponent(submit);
+  assert.match(submit.log.edits.at(-1).content, /TEST Team \w+\*\* is registered for \*\*Crossfire Season 22\*\* \(#1\)/);
+  const [saved] = await store.listRegistrations({ season: 'Crossfire Season 22' });
+  assert.equal(saved.players.filter(Boolean).length, 5);
+  assert.equal(saved.captainId, staff.id);
+  assert.ok(saved.reviewMessageId, 'a review card was posted');
+  assert.equal(sheet.rows.at(-1).key, String(saved.number));
+});
+
 test('registration: tabs staff made (linked in step 3) are used as they are', async () => {
   let clock = NOW;
   const { registration, channels, sheet, config } = setup({ now: () => clock });
