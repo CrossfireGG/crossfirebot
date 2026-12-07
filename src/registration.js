@@ -1,0 +1,776 @@
+// Team registration for a Crossfire season: a captain presses Register on the panel, fills in the
+// team (name, FACEIT team link, Twitter, VRS team, logo), each player (their FACEIT link fills in
+// IGN, SteamID64 and nationality), then the emails and the agreements. Sign-ups go on the waitlist;
+// staff Accept (the captain is DMed the payment link), Decline, or Mark paid (the team is added to
+// the Roster Tracking tab). Pure functions; registrationBot.js runs Discord and the sheet calls.
+
+import { ROSTER_SLOT_LABELS, faceitNicknameFromUrl, faceitTeamIdFromUrl, twitterLink } from './rosterChange.js';
+import { easternDateKey, easternTimeToMs, formatLongDate, parseSeasonDate, parseSeasonTime } from './season.js';
+
+export const SLOT_LABELS = ROSTER_SLOT_LABELS; // Starter 1-5, Sub 1-2, Coach
+export const STARTER_COUNT = 5;
+// The slot names on the registrations tab, as the season's Google Form had them.
+const SHEET_SLOT_NAMES = ['Starter #1', 'Starter #2', 'Starter #3', 'Starter #4', 'Starter #5', 'Substitute #1', 'Substitute #2', 'Coach'];
+
+export const STATUS_INFO = {
+  waitlist: { label: 'Waitlist', emoji: '🕒', color: 0xf1c40f },
+  accepted: { label: 'Accepted', emoji: '✅', color: 0x3498db },
+  paid: { label: 'Paid', emoji: '💰', color: 0x2ecc71 },
+  declined: { label: 'Declined', emoji: '❌', color: 0xe74c3c },
+  withdrawn: { label: 'Withdrawn', emoji: '↩️', color: 0x95a5a6 }
+};
+// A registration in one of these holds its team name, captain and players for the season.
+export const ACTIVE_STATUSES = ['waitlist', 'accepted', 'paid'];
+// What staff can do from each status (the review card's buttons), and the moves they make.
+const STATUS_ACTIONS = { waitlist: ['accept', 'decline'], accepted: ['paid', 'decline'], paid: [], declined: ['reopen'], withdrawn: ['reopen'] };
+export const STATUS_MOVES = {
+  accept: { from: ['waitlist'], to: 'accepted' },
+  paid: { from: ['waitlist', 'accepted'], to: 'paid' },
+  decline: { from: ['waitlist', 'accepted'], to: 'declined' },
+  reopen: { from: ['declined', 'withdrawn'], to: 'waitlist' },
+  withdraw: { from: ['waitlist', 'accepted'], to: 'withdrawn' }
+};
+
+export const LOGO_MAX_BYTES = 8 * 1024 * 1024;
+// Team logos: a PNG, exactly this many pixels each way, with a transparent background.
+export const LOGO_SIZE = 1000;
+export const LOGO_RULE = `PNG, ${LOGO_SIZE} × ${LOGO_SIZE} pixels, transparent background`;
+
+const clearWord = (value) => /^(none|clear|off|-)$/i.test(String(value ?? '').trim());
+const isLink = (value) => /^https?:\/\/\S+$/i.test(String(value || '').trim());
+const teamKey = (name) => String(name || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
+
+export const slotLabel = (index) => SLOT_LABELS[index] || null;
+export const slotRequired = (index) => index >= 0 && index < STARTER_COUNT;
+
+export function emptyDraft(season, userId) {
+  return { season, userId, team: {}, players: SLOT_LABELS.map(() => null), pending: null, contactEmail: '', paypalEmail: '', captainId: null };
+}
+
+// --- Settings (/cf registration) -----------------------------------------------------------------
+
+// A time in Discord's own format: each person sees it in their time zone, with a countdown.
+export const discordTime = (ms) => `<t:${Math.floor(ms / 1000)}:F> (<t:${Math.floor(ms / 1000)}:R>)`;
+const opensMs = (settings) => Date.parse(settings?.opensAt || '');
+
+// Open or closed right now, and why not. Before the opening time (opensAt) it's `upcoming`: the
+// panel is up but its button is off. A close date is the last day (Eastern) to register.
+export function registrationState(settings = {}, now = Date.now()) {
+  if (!settings?.season) return { open: false, reason: "Registration isn't open." };
+  if (!settings.open) return { open: false, reason: `${settings.season} registration is closed.` };
+  if (now < opensMs(settings)) {
+    return { open: false, upcoming: true, opensMs: opensMs(settings), reason: `${settings.season} registration opens ${discordTime(opensMs(settings))}.` };
+  }
+  if (settings.closesOn && easternDateKey(new Date(now)) > settings.closesOn) {
+    return { open: false, reason: `${settings.season} registration closed on ${formatLongDate(settings.closesOn)}.` };
+  }
+  return { open: true, reason: null };
+}
+
+// When sign-ups start, as staff type it (Eastern time): "1/5 7pm", "Jan 5, 2027 at 7:30 PM ET",
+// "2027-01-05 19:00". A date alone means midnight at its start. -> ms, or null.
+export function parseOpensAt(text, now = Date.now()) {
+  const value = String(text || '').trim().replace(/\s*\b(et|est|edt|eastern)\b\.?$/i, '').replace(/\s+at\s+/i, ' ').trim();
+  const today = easternDateKey(new Date(now));
+  const dateOf = (part) => parseSeasonDate(part, { defaultYear: Number(today.slice(0, 4)), after: today });
+  const split = value.match(/^(.*?)[\s,]+(\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?)$/i);
+  if (split) {
+    const date = dateOf(split[1]);
+    const time = parseSeasonTime(split[2]);
+    if (date && time) return easternTimeToMs(date, time);
+  }
+  const date = dateOf(value);
+  return date ? easternTimeToMs(date, '00:00') : null;
+}
+
+// The settings after `/cf registration action:open`: only the options given change, "none" clears
+// one. options: { season, fee, paymentLink, opens, closes, cap, reviewChannelId, rulesUrl, vrsUrl }.
+export function planRegistrationSettings(existing = {}, options = {}, { now = Date.now() } = {}) {
+  const next = { ...existing };
+  const errors = [];
+  if (options.season) next.season = String(options.season).trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!next.season) errors.push('Give `season:` (e.g. Crossfire Season 8). It is kept for next time.');
+  if (options.fee != null) next.fee = clearWord(options.fee) ? '' : String(options.fee).trim().slice(0, 100);
+  for (const [key, label] of [['paymentLink', 'payment_link'], ['rulesUrl', 'rules'], ['vrsUrl', 'vrs_standings']]) {
+    if (options[key] == null) continue;
+    if (clearWord(options[key])) next[key] = '';
+    else if (isLink(options[key])) next[key] = String(options[key]).trim();
+    else errors.push(`\`${label}:\` must be a full link starting with https:// (or none to clear it).`);
+  }
+  if (options.closes != null) {
+    if (clearWord(options.closes)) {
+      next.closesOn = null;
+    } else {
+      const today = easternDateKey(new Date(now));
+      const key = parseSeasonDate(options.closes, { defaultYear: Number(today.slice(0, 4)), after: today });
+      if (!key) errors.push(`Couldn't read \`closes:\` "${options.closes}". Try 1/15 or 1/15/2027.`);
+      else if (key < today) errors.push(`\`closes:\` ${formatLongDate(key)} is in the past.`);
+      else next.closesOn = key;
+    }
+  }
+  if (options.opens != null) {
+    if (clearWord(options.opens) || /^now$/i.test(String(options.opens).trim())) {
+      next.opensAt = null;
+    } else {
+      const ms = parseOpensAt(options.opens, now);
+      if (ms == null) errors.push(`Couldn't read \`opens:\` "${options.opens}". Try 1/5 7pm (Eastern time), or now to open sign-ups right away.`);
+      else if (ms <= now) errors.push(`\`opens:\` ${formatEastern(new Date(ms).toISOString())} has already passed. Use now to open sign-ups right away.`);
+      else next.opensAt = new Date(ms).toISOString();
+    }
+  }
+  if (next.opensAt && next.closesOn && opensMs(next) > now && easternDateKey(new Date(opensMs(next))) > next.closesOn) {
+    errors.push(`Registration would open (${formatEastern(next.opensAt)}) after it closes (end of ${formatLongDate(next.closesOn)}). Change \`opens:\` or \`closes:\`.`);
+  }
+  if (options.cap != null) next.cap = Number(options.cap) > 0 ? Math.floor(Number(options.cap)) : null;
+  if (options.reviewChannelId) next.reviewChannelId = options.reviewChannelId;
+  if (!next.reviewChannelId) errors.push('Give `review_channel:`, where staff review sign-ups. It is kept for next time.');
+  return { ok: errors.length === 0, errors, settings: next, newSeason: Boolean(existing.season) && next.season !== existing.season };
+}
+
+export function settingsLines(settings = {}, now = Date.now()) {
+  return [
+    `**Season:** ${settings.season || 'not set'}`,
+    `**Entry fee:** ${settings.fee || 'not shown'}`,
+    `**Payment link:** ${settings.paymentLink || '⚠️ not set (needed to accept teams)'}`,
+    `**Opens:** ${now < opensMs(settings) ? `${discordTime(opensMs(settings))}; the Register button is off until then` : 'right away'}`,
+    `**Closes:** ${settings.closesOn ? `end of ${formatLongDate(settings.closesOn)} (ET)` : 'no end date'}`,
+    `**Cap:** ${settings.cap ? `${settings.cap} teams` : 'none'}`,
+    `**Review channel:** ${settings.reviewChannelId ? `<#${settings.reviewChannelId}>` : 'not set'}`,
+    `**Rules:** ${settings.rulesUrl || 'not linked'}`,
+    `**VRS standings:** ${settings.vrsUrl || 'not linked'}`
+  ];
+}
+
+// --- The captain's form -------------------------------------------------------------------------
+
+// The team details from the team form. The FACEIT link must be the team's page (it holds its ID).
+export function validateTeam(input = {}) {
+  const name = String(input.name || '').trim().replace(/\s+/g, ' ');
+  const faceitTeamId = faceitTeamIdFromUrl(input.faceit);
+  const vrsText = String(input.vrs || '').trim();
+  const team = {
+    name,
+    faceitTeamId,
+    faceitUrl: faceitTeamId ? `https://www.faceit.com/en/teams/${faceitTeamId}` : String(input.faceit || '').trim(),
+    twitter: twitterLink(input.twitter),
+    vrs: /^(n\/?a|none|no|-)$/i.test(vrsText) ? 'N/A' : vrsText
+  };
+  const errors = [];
+  if (!name) errors.push('Team name is required.');
+  else if (name.length > 60) errors.push('Team name is too long (60 characters at most).');
+  if (!faceitTeamId) errors.push("Team FACEIT link must be your team's page, like `https://www.faceit.com/en/teams/…`.");
+  if (!team.vrs) errors.push('VRS team is required: your team name in the VRS standings, or N/A if you are not ranked.');
+  return { ok: errors.length === 0, errors, team };
+}
+
+export function validateEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '').trim());
+}
+
+// A date of birth (given for a player with no HLTV profile), as typed -> { ok: true, iso: '2007-03-14' }
+// or { ok: false, error }. Month first like 03/14/2007 (or 3-14-2007, March 14 2007, 2007-03-14);
+// day first only when that's the only way it makes sense (14/03/2007). Two-digit years are refused.
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+export function parseBirthDate(text, now = Date.now()) {
+  const typed = String(text || '').trim();
+  const shown = typed.replace(/`/g, "'").slice(0, 30);
+  if (!typed) return { ok: false, error: "Date of birth is required for a player with no HLTV profile." };
+  const month = (word) => MONTHS.indexOf(word.slice(0, 3).toLowerCase()) + 1;
+  let parts = null;
+  let m;
+  if ((m = typed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/))) parts = [+m[1], +m[2], +m[3]];
+  else if ((m = typed.match(/^(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})$/))) {
+    const [a, b] = [+m[1], +m[2]];
+    parts = a > 12 && b <= 12 ? [+m[3], b, a] : [+m[3], a, b];
+  } else if ((m = typed.match(/^([a-z]{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i))) parts = [+m[3], month(m[1]), +m[2]];
+  else if ((m = typed.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,})\.?,?\s+(\d{4})$/i))) parts = [+m[3], month(m[2]), +m[1]];
+  if (!parts) return { ok: false, error: `Date of birth \`${shown}\` isn't a date the bot can read. Type it as MM/DD/YYYY, like 03/14/2007.` };
+  const [year, mon, day] = parts;
+  const date = new Date(Date.UTC(year, mon - 1, day));
+  if (!mon || date.getUTCFullYear() !== year || date.getUTCMonth() !== mon - 1 || date.getUTCDate() !== day) {
+    return { ok: false, error: `Date of birth \`${shown}\` isn't a real date. Type it as MM/DD/YYYY, like 03/14/2007.` };
+  }
+  if (date.getTime() > now) return { ok: false, error: `Date of birth \`${shown}\` is in the future. Check the year.` };
+  if (year < 1920) return { ok: false, error: `Date of birth \`${shown}\` is too long ago. Check the year.` };
+  const pad = (n) => String(n).padStart(2, '0');
+  return { ok: true, iso: `${year}-${pad(mon)}-${pad(day)}` };
+}
+
+// The player form's one box for "HLTV link or date of birth" (a form holds only five questions):
+// { ok, hltv, dob: '2007-03-14' | '' } or { ok: false, error }. A link is the HLTV profile; anything
+// else must be a date of birth.
+export function readHltvOrBirth(text, now = Date.now()) {
+  const typed = String(text || '').trim();
+  const shown = typed.replace(/`/g, "'").slice(0, 40);
+  const ask = 'Paste their HLTV profile link, or type their date of birth (MM/DD/YYYY) if they have no HLTV.';
+  if (/hltv\.org|^https?:\/\/|^www\./i.test(typed)) return { ok: true, hltv: typed, dob: '' };
+  if (!typed || /^(n\/?a|none|no|nope|-+|\.|x)$/i.test(typed)) return { ok: false, hltv: '', dob: '', error: `HLTV link or date of birth is missing. ${ask}` };
+  const birth = parseBirthDate(typed, now);
+  if (birth.ok) return { ok: true, hltv: '', dob: birth.iso };
+  // A try at a date (numbers split by / - . or a month's name) gets the date's own problem.
+  const triedDate = /\d\s*[-/.]\s*\d/.test(typed) || (/\d/.test(typed) && /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.test(typed));
+  if (!triedDate) return { ok: false, hltv: '', dob: '', error: `\`${shown}\` isn't an HLTV link or a date of birth. ${ask}` };
+  return { ok: false, hltv: '', dob: '', error: birth.error };
+}
+
+// '2007-03-14' -> '03/14/2007' (what was typed, when it isn't a date).
+export function birthDateText(value) {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : String(value || '');
+}
+
+// What a logo upload can't be, before it's downloaded: not a PNG, or too big. null when it's fine.
+export function logoProblem(file = {}) {
+  const type = String(file.contentType || '').split(';')[0].trim().toLowerCase();
+  const name = String(file.name || '').toLowerCase();
+  if (type ? type !== 'image/png' : !name.endsWith('.png')) return `The logo must be a PNG file (${LOGO_RULE}).`;
+  if (Number(file.size) > LOGO_MAX_BYTES) return 'The logo is too big (8 MB at most).';
+  return null;
+}
+
+// What's wrong with the downloaded logo (from readPng: { ok, width, height, corners }), as lines; []
+// when it's fine. "Transparent background" means all four corners are see-through.
+export function logoImageProblems(image = {}) {
+  if (!image.ok) return [`The logo isn't a PNG the bot can read (${image.error || 'unknown problem'}). Export it again as a PNG (${LOGO_RULE}).`];
+  const problems = [];
+  if (image.width !== LOGO_SIZE || image.height !== LOGO_SIZE) {
+    problems.push(`The logo is ${image.width} × ${image.height} pixels. It must be exactly ${LOGO_SIZE} × ${LOGO_SIZE}.`);
+  }
+  if (image.corners && image.corners.some((alpha) => alpha > 25)) {
+    problems.push("The logo's background isn't transparent: its corners are filled in. Remove the background and export it as a PNG with transparency.");
+  }
+  return problems;
+}
+
+// "Crossfire Season 8 - Team Name.png"
+export function logoFileName(season, teamName) {
+  const safe = (text) => String(text || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `${safe(season) || 'Registration'} - ${safe(teamName) || 'Team'}.png`;
+}
+
+export function teamDetailsDone(team = {}) {
+  return Boolean(team.name && team.faceitTeamId && team.vrs);
+}
+
+// What's still needed before the draft can be submitted. A logo that couldn't be saved (the sheet
+// script failed) doesn't hold anyone up: staff ask for it.
+export function draftMissing(draft = {}) {
+  const missing = [];
+  const team = draft.team || {};
+  if (!teamDetailsDone(team)) missing.push('team details');
+  if (!team.logo && !team.logoError) missing.push('team logo');
+  for (let index = 0; index < STARTER_COUNT; index += 1) {
+    if (!draft.players?.[index]) missing.push(slotLabel(index));
+  }
+  return missing;
+}
+
+// What's wrong with the saved team details, in words a captain can act on (empty when nothing is).
+// It stays on the form after they move on to the players, not just in the message after the form.
+export function teamProblems(team = {}) {
+  const problems = [];
+  const typed = String(team.faceitUrl || '').replace(/`/g, "'").slice(0, 80);
+  if (!team.name) problems.push('Team name is missing.');
+  if (!team.faceitTeamId) {
+    if (!typed) problems.push('Team FACEIT link is missing.');
+    else if (faceitTeamIdFromUrl(typed)) problems.push(`There's no FACEIT team at \`${typed}\`. Check the link (open it in a browser to be sure).`);
+    else problems.push(`Team FACEIT link \`${typed}\` isn't a FACEIT team page. Paste your team's page, like \`https://www.faceit.com/en/teams/…\`.`);
+  }
+  if (!team.vrs) problems.push('VRS team is missing: your team name in the VRS standings, or N/A if you are not ranked.');
+  if (!team.logo && !team.logoError) problems.push('Team logo is missing.');
+  return problems;
+}
+
+// Everything still in the way of submitting, in words (the team's problems, then empty starters).
+export function draftProblems(draft = {}) {
+  const problems = teamProblems(draft.team || {});
+  const empty = [];
+  for (let index = 0; index < STARTER_COUNT; index += 1) if (!draft.players?.[index]) empty.push(slotLabel(index));
+  if (empty.length) problems.push(`${empty.join(', ')} ${empty.length === 1 ? 'is' : 'are'} still empty.`);
+  return problems;
+}
+
+const faceitKey =(player) => String(faceitNicknameFromUrl(player?.faceit) || '').toLowerCase();
+
+// How two players are the same person: SteamID64, FACEIT account or Discord account.
+export function samePlayerOn(a, b) {
+  if (!a || !b) return [];
+  const on = [];
+  if (a.steamId && a.steamId === b.steamId) on.push('SteamID64');
+  if (faceitKey(a) && faceitKey(a) === faceitKey(b)) on.push('FACEIT');
+  if (a.discordId && a.discordId === b.discordId) on.push('Discord');
+  return on;
+}
+
+// Where else this player already is: another slot of the same draft, or another team's active
+// registration this season. [{ teamName, label, alias, matchedOn, own }]
+export function playerConflicts(player, { draftPlayers = [], index = -1, registrations = [], season = null, excludeId = null } = {}) {
+  const found = [];
+  draftPlayers.forEach((other, otherIndex) => {
+    if (otherIndex === index) return;
+    const on = samePlayerOn(player, other);
+    if (on.length) found.push({ teamName: null, label: slotLabel(otherIndex), alias: other.alias, matchedOn: on, own: true });
+  });
+  for (const registration of registrations) {
+    if (registration.id === excludeId || (season && registration.season !== season) || !ACTIVE_STATUSES.includes(registration.status)) continue;
+    (registration.players || []).forEach((other, otherIndex) => {
+      const on = samePlayerOn(player, other);
+      if (on.length) found.push({ teamName: registration.team?.name, label: slotLabel(otherIndex), alias: other.alias, matchedOn: on, own: false });
+    });
+  }
+  return found;
+}
+
+export function conflictLines(conflicts = []) {
+  return conflicts.map((entry) => (entry.own
+    ? `• Already on this roster as **${entry.label}** (${entry.alias}), same ${entry.matchedOn.join(' and ')}.`
+    : `• Already on **${entry.teamName}**'s registration as ${entry.label} (${entry.alias}), same ${entry.matchedOn.join(' and ')}.`));
+}
+
+// Why this registration can't be added next to the season's others, or null.
+export function registrationConflict(registrations = [], candidate) {
+  const active = registrations.filter((entry) => entry.season === candidate.season && ACTIVE_STATUSES.includes(entry.status) && entry.id !== candidate.id);
+  const mine = active.find((entry) => [entry.captainId, entry.registrantId].some((id) => id && (id === candidate.captainId || id === candidate.registrantId)));
+  if (mine) return `${mine.captainId === candidate.captainId ? 'That captain' : 'You'} already registered **${mine.team?.name}** (#${mine.number}) for ${candidate.season}.`;
+  const sameName = active.find((entry) => teamKey(entry.team?.name) === teamKey(candidate.team?.name));
+  if (sameName) return `A team called **${sameName.team.name}** is already registered for ${candidate.season}.`;
+  const sameFaceit = candidate.team?.faceitTeamId && active.find((entry) => entry.team?.faceitTeamId === candidate.team.faceitTeamId);
+  if (sameFaceit) return `That FACEIT team is already registered as **${sameFaceit.team.name}**.`;
+  for (const player of (candidate.players || []).filter(Boolean)) {
+    const clash = playerConflicts(player, { registrations: active, season: candidate.season })[0];
+    if (clash) return `**${player.alias}** is already on **${clash.teamName}**'s registration (same ${clash.matchedOn.join(' and ')}).`;
+  }
+  return null;
+}
+
+// The registration made from a finished draft.
+export function buildRegistration(draft, { captainId, captainName, registrantId, registrantName, guildId = null, nowIso = new Date().toISOString() }) {
+  const team = draft.team || {};
+  return {
+    season: draft.season,
+    status: 'waitlist',
+    guildId,
+    captainId,
+    captainName,
+    registrantId,
+    registrantName,
+    team: {
+      name: team.name,
+      faceitUrl: team.faceitUrl,
+      faceitTeamId: team.faceitTeamId,
+      faceitName: team.faceitName || null,
+      twitter: team.twitter || '',
+      vrs: team.vrs,
+      logo: team.logo || '',
+      logoId: team.logoId || null,
+      logoError: Boolean(!team.logo && team.logoError)
+    },
+    players: SLOT_LABELS.map((_, index) => {
+      const player = draft.players?.[index];
+      if (!player) return null;
+      const { fromFaceit, ...rest } = player;
+      return rest;
+    }),
+    contactEmail: String(draft.contactEmail || '').trim(),
+    paypalEmail: String(draft.paypalEmail || '').trim(),
+    agreements: { rules: true, fee: true },
+    submittedAt: nowIso
+  };
+}
+
+const playerName = (player) => `${player.alias}${player.fullName ? ` (${player.fullName})` : ''}`;
+
+// The captain's form: everything filled in so far, and what's still needed.
+export function wizardView(draft = {}, settings = {}) {
+  const team = draft.team || {};
+  const missing = draftMissing(draft);
+  const teamLines = teamDetailsDone(team)
+    ? [
+        `**${team.name}**${team.faceitName && teamKey(team.faceitName) !== teamKey(team.name) ? ` (FACEIT: ${team.faceitName})` : ''}`,
+        `FACEIT: ${team.faceitUrl}`,
+        `VRS: ${team.vrs}${team.twitter ? ` · Twitter: ${team.twitter}` : ''}`,
+        team.logo ? 'Logo: ✅ uploaded' : team.logoError ? "Logo: ⚠️ couldn't be saved (you can still submit; staff will ask for it)" : 'Logo: not uploaded yet'
+      ]
+    : team.name || team.faceitUrl || team.vrs
+      ? [
+          `**${team.name || 'No name yet'}**`,
+          ...teamProblems(team).map((problem) => `⚠️ ${problem}`),
+          'Press **Team details** to fix it.'
+        ]
+      : ['Not filled in yet. Press **Team details**.'];
+  const slotLines = SLOT_LABELS.map((label, index) => {
+    const player = draft.players?.[index];
+    // What FACEIT filled in is shown, so the captain can check it before submitting.
+    if (player) return `**${label}** · ${playerName(player)} · <@${player.discordId}> · ${player.nationality || 'no nationality'} · SteamID64 ${player.steamId || 'missing'}${player.dob ? ` · no HLTV, born ${birthDateText(player.dob)}` : ''}`;
+    return `**${label}** · —${slotRequired(index) ? '' : ' (optional)'}`;
+  });
+  const anyPlayer = SLOT_LABELS.some((label, index) => draft.players?.[index]);
+  const description = [
+    '**Team**',
+    ...teamLines,
+    '',
+    '**Roster** (5 starters; subs and coach are optional)',
+    ...slotLines,
+    '',
+    settings.vrsUrl ? `VRS standings: ${settings.vrsUrl}` : null,
+    'Each player is picked from this server, so everyone must be in this Discord first.',
+    anyPlayer ? "IGN, nationality and SteamID64 come from each player's FACEIT. Something wrong? Fix it with **Check or fix a player's IGN, nationality, SteamID64** below." : null,
+    missing.length ? `**Still needed:** ${missing.join(', ')}` : '✅ Everything is in. Press **Review & submit**.',
+    '-# Your answers are saved as you go. Close this and press Register again any time to carry on.'
+  ].filter((line) => line !== null).join('\n');
+  return {
+    title: `📝 ${settings.season || 'Team'} registration`,
+    description: description.slice(0, 4096),
+    complete: missing.length === 0,
+    // Review & submit turns on once the starters are in; pressing it says what else is missing.
+    startersIn: Array.from({ length: STARTER_COUNT }, (_, index) => draft.players?.[index]).every(Boolean),
+    teamDone: teamDetailsDone(team),
+    slotOptions: SLOT_LABELS.map((label, index) => {
+      const player = draft.players?.[index];
+      return {
+        label: (player ? `${label} · ${player.alias}` : `${label} · empty`).slice(0, 100),
+        description: player ? 'Edit this player' : slotRequired(index) ? 'Required' : 'Optional',
+        value: String(index)
+      };
+    }),
+    removeOptions: SLOT_LABELS
+      .map((label, index) => ({ label, index, player: draft.players?.[index] }))
+      .filter((entry) => entry.player)
+      .map((entry) => ({ label: `${entry.label} · ${entry.player.alias}`.slice(0, 100), value: String(entry.index) })),
+    // Saved players whose FACEIT details (IGN, nationality, SteamID64) can be checked and changed.
+    checkOptions: SLOT_LABELS
+      .map((label, index) => ({ label, index, player: draft.players?.[index] }))
+      .filter((entry) => entry.player)
+      .map((entry) => ({
+        label: `${entry.label} · ${entry.player.alias}`.slice(0, 100),
+        description: `${entry.player.nationality || 'No nationality'} · SteamID64 ${entry.player.steamId || 'missing'}`.slice(0, 100),
+        value: String(entry.index)
+      }))
+  };
+}
+
+// The links captains need, as buttons (text inside Discord's pop-up forms can't be clicked).
+export function registrationLinks(settings = {}) {
+  return [['Rules', settings.rulesUrl], ['VRS standings', settings.vrsUrl]]
+    .filter(([, url]) => isLink(url))
+    .map(([label, url]) => ({ label, url: String(url).trim() }));
+}
+
+// --- Sheet tabs -------------------------------------------------------------------------------
+
+// Each season has three tabs on the registration spreadsheet: every sign-up for staff, the public
+// list (no Discord, SteamID64, full names, emails or dates of birth), and the season's Roster
+// Tracking tab (paid teams, then roster changes).
+export function seasonTabNames(season) {
+  const base = String(season || 'Season').replace(/[[\]*?/\\:]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 70);
+  return { registrations: `${base} Registrations`, public: `${base} Registrations (Public)`, roster: `${base} Roster Tracking` };
+}
+
+export const registrationSheetName = (season) => seasonTabNames(season).registrations;
+
+// "Dec 6, 2026, 9:30 PM ET".
+export function formatEastern(iso) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return '';
+  return `${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(iso))} ET`;
+}
+
+// A link for the sheet: { text, url } (the script writes the text hyperlinked), or what was typed
+// when it isn't a link.
+function sheetLink(value, text) {
+  const typed = String(value || '').trim();
+  const url = /^https?:\/\/\S+$/i.test(typed) ? typed : /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+\/\S*$/i.test(typed) ? `https://${typed}` : '';
+  return url ? { text: text || url.replace(/^https?:\/\/(www\.)?/i, ''), url } : typed;
+}
+
+// The slot labels in column A, as on Roster Tracking ("Starter 1:").
+const BLOCK_SLOT_LABELS = SLOT_LABELS.map((label) => `${label}:`);
+// The registrations tab: Roster Tracking's columns A-I, then the registration's own (J-U).
+export const REGISTRATION_TEAM_COLUMNS = ['Registration #', 'Status', 'Applied', 'Accepted', 'Paid', 'Status changed', 'Changed by', 'Decline reason', 'Contact Email', 'PayPal Email', 'Captain Discord ID', 'Registered by'];
+const REGISTRATION_PLAYER_COLUMNS = ['Discord ID', 'Date of Birth'];
+const REGISTRATION_WIDTH = 9 + REGISTRATION_TEAM_COLUMNS.length;
+const statusLabel = (registration) => (registration.status ? STATUS_INFO[registration.status]?.label || registration.status : '');
+
+// One team's block on the registrations tab (staff only): 11 rows like a Roster Tracking block,
+// with the registration's own columns after I. Each cell is text or { text, url }. key is the
+// Registration #, in keyColumn of the Team Info row, which is how the script finds the block again.
+// With no registration: the labels only (a new tab's first block).
+export function registrationBlock(registration, { linkLabel = '…' } = {}) {
+  const r = registration || {};
+  const team = r.team || {};
+  const pad = (row) => [...row, ...Array(REGISTRATION_WIDTH - row.length).fill('')];
+  const logo = team.logo ? sheetLink(team.logo, 'Logo') : team.logoError ? 'Not saved: ask the captain' : '';
+  const rows = [
+    pad(['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo', ...REGISTRATION_TEAM_COLUMNS]),
+    pad([
+      'Team Info', team.name || '', r.captainName || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), '', team.vrs || '', '', logo,
+      r.number === undefined || r.number === null ? '' : String(r.number),
+      statusLabel(r),
+      formatEastern(r.submittedAt),
+      formatEastern(r.acceptedAt),
+      formatEastern(r.paidAt),
+      formatEastern(r.statusChangedAt),
+      r.statusChangedByName || '',
+      r.declineReason || '',
+      r.contactEmail || '',
+      r.paypalEmail || '',
+      r.captainId || '',
+      r.registrantName || ''
+    ]),
+    pad(['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', ...REGISTRATION_PLAYER_COLUMNS]),
+    ...BLOCK_SLOT_LABELS.map((label, index) => {
+      const p = r.players?.[index] || {};
+      return pad([label, p.alias || '', p.discord || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', p.steamId || '', p.fullName || '', p.discordId || '', birthDateText(p.dob)]);
+    })
+  ];
+  return { key: rows[1][9], keyColumn: 10, rows };
+}
+
+// Shown on the public tab: everyone who signed up and hasn't been declined or withdrawn.
+export const PUBLIC_STATUSES = ['waitlist', 'accepted', 'paid'];
+
+// One team's block on the public tab (columns A-I): no Discord, SteamID64, full names, emails or
+// dates of birth. The captain is shown by their IGN when they're on the roster.
+export function publicRegistrationBlock(registration, { linkLabel = '…' } = {}) {
+  const r = registration || {};
+  const team = r.team || {};
+  const captain = (r.players || []).find((player) => player?.discordId && player.discordId === r.captainId);
+  return [
+    ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied'],
+    ['Team Info', team.name || '', captain?.alias || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), team.vrs || '', team.logo ? sheetLink(team.logo, 'Logo') : '', statusLabel(r), formatEastern(r.submittedAt)],
+    ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', ''],
+    ...BLOCK_SLOT_LABELS.map((label, index) => {
+      const p = r.players?.[index] || {};
+      return [label, p.alias || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', '', '', ''];
+    })
+  ];
+}
+
+// Every block on the public tab, in sign-up order (a block of labels when there are none yet).
+export function publicRegistrationBlocks(registrations = [], options = {}) {
+  const shown = registrations
+    .filter((registration) => PUBLIC_STATUSES.includes(registration.status))
+    .sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+  return shown.length ? shown.map((registration) => publicRegistrationBlock(registration, options)) : [publicRegistrationBlock(null, options)];
+}
+
+// One line in the registrations tab's REGISTRATION LOG, e.g.
+// "Dec 6, 2026, 9:30 PM ET · #3 Alpha Wolves · Applied · by alexcap".
+const LOG_EVENTS = { submitted: 'Applied', accept: 'Accepted', paid: 'Paid', decline: 'Declined', withdraw: 'Withdrawn', reopen: 'Moved back to the waitlist' };
+export function registrationLogLine(registration, event) {
+  const what = LOG_EVENTS[event];
+  if (!what || !registration) return '';
+  const applied = event === 'submitted';
+  const by = applied ? registration.registrantName : registration.statusChangedByName;
+  return [
+    formatEastern(applied ? registration.submittedAt : registration.statusChangedAt),
+    `#${registration.number} ${registration.team?.name || ''}`.trim(),
+    event === 'decline' && registration.declineReason ? `${what}: ${registration.declineReason}` : what,
+    by ? `by ${by}` : ''
+  ].filter(Boolean).join(' · ');
+}
+
+// The team's block for the Roster Tracking tab (once paid). The Captain cell holds the captain's
+// Discord username, which is how Roster Change tickets find the captain's team.
+export function rosterTeamFromRegistration(registration) {
+  return {
+    teamName: registration.team?.name || '',
+    captain: registration.captainName || '',
+    twitter: registration.team?.twitter || '',
+    faceitUrl: registration.team?.faceitUrl || '',
+    vrs: registration.team?.vrs === 'N/A' ? '' : registration.team?.vrs || '',
+    logo: registration.team?.logo || '',
+    players: SLOT_LABELS.map((_, index) => {
+      const player = registration.players?.[index];
+      if (!player) return {};
+      return {
+        alias: player.alias || '',
+        discord: player.discord || '',
+        twitter: player.twitter || '',
+        faceit: player.faceit || '',
+        hltv: player.hltv || '',
+        nationality: player.nationality || '',
+        steamId: player.steamId || '',
+        fullName: player.fullName || ''
+      };
+    })
+  };
+}
+
+// Players on the registration who aren't on the FACEIT team (Data API /teams/{id}) yet.
+export function playersMissingFromFaceitTeam(players = [], faceitTeam = null) {
+  if (!Array.isArray(faceitTeam?.members)) return [];
+  const members = new Set(faceitTeam.members.map((member) => String(member.nickname || '').toLowerCase()));
+  return players.filter(Boolean).filter((player) => faceitKey(player) && !members.has(faceitKey(player))).map((player) => player.alias);
+}
+
+// --- Cards and messages -----------------------------------------------------------------------
+
+export function registrationCounts(registrations = [], season = null) {
+  const counts = { total: 0, waitlist: 0, accepted: 0, paid: 0, declined: 0, withdrawn: 0 };
+  for (const registration of registrations) {
+    if (season && registration.season !== season) continue;
+    if (counts[registration.status] !== undefined) counts[registration.status] += 1;
+    if (ACTIVE_STATUSES.includes(registration.status)) counts.total += 1;
+  }
+  return counts;
+}
+
+export function registrationActions(status) {
+  return STATUS_ACTIONS[status] || [];
+}
+
+const unix = (iso) => Math.floor(Date.parse(iso) / 1000);
+
+function statusDetail(registration) {
+  const by = registration.statusChangedBy ? ` by <@${registration.statusChangedBy}>` : '';
+  const when = registration.statusChangedAt ? ` <t:${unix(registration.statusChangedAt)}:R>` : '';
+  switch (registration.status) {
+    case 'waitlist': return registration.statusChangedAt ? ` · moved back${by}${when}` : ` · submitted <t:${unix(registration.submittedAt)}:R>`;
+    case 'accepted': return `${by}${when} · payment link sent`;
+    case 'paid': return ` · marked${by}${when}`;
+    case 'declined': return `${by}${when}${registration.declineReason ? ` · ${registration.declineReason}` : ''}`;
+    case 'withdrawn': return ` by the captain${when}`;
+    default: return '';
+  }
+}
+
+// The staff review card. Emails and dates of birth stay on the sheet, never in Discord.
+export function registrationCard(registration) {
+  const info = STATUS_INFO[registration.status] || STATUS_INFO.waitlist;
+  const team = registration.team || {};
+  const link = (label, url) => (url ? `[${label}](${url})` : null);
+  const rosterLines = SLOT_LABELS.map((label, index) => {
+    const player = registration.players?.[index];
+    if (!player) return slotRequired(index) ? `**${label}** · ⚠️ missing` : null;
+    return [`**${label}** · ${link(player.alias, player.faceit) || player.alias}`, `<@${player.discordId}>`, player.fullName, player.nationality, link('HLTV', player.hltv) || (player.dob ? 'no HLTV (date of birth on the sheet)' : null), link('Twitter', player.twitter)].filter(Boolean).join(' · ');
+  }).filter(Boolean);
+  const description = [
+    `${info.emoji} **${info.label}**${statusDetail(registration)}`,
+    '',
+    `**Captain:** <@${registration.captainId}> (${registration.captainName})`,
+    registration.registrantId && registration.registrantId !== registration.captainId ? `**Registered by:** <@${registration.registrantId}> (${registration.registrantName})` : null,
+    `**FACEIT team:** ${team.faceitUrl}${team.faceitName && teamKey(team.faceitName) !== teamKey(team.name) ? ` (named **${team.faceitName}** there)` : ''}`,
+    `**VRS:** ${team.vrs || 'N/A'}${team.twitter ? ` · ${link('Twitter', team.twitter)}` : ''}`,
+    team.logo ? `**Logo:** ${link('open', team.logo)}` : "**Logo:** ⚠️ couldn't be saved; ask the captain for it.",
+    // Accepted: the captain was asked to write this in the PayPal note.
+    registration.status === 'accepted' ? `**PayPal note to look for:** \`${paymentNote(registration)}\`` : null,
+    '',
+    '**Roster**',
+    ...rosterLines,
+    ...(registration.notes || []).map((note) => `\n⚠️ ${note}`),
+    registration.sheet && !registration.sheet.ok ? `\n⚠️ Not on the registrations tab: ${registration.sheet.error || 'unknown error'}` : null,
+    registration.sheet?.ok && registration.sheet.publicError ? `\n⚠️ The public registrations tab wasn't updated: ${registration.sheet.publicError}` : null,
+    registration.status === 'paid' && registration.roster
+      ? registration.roster.ok
+        ? `\n📋 On the roster tab (row ${registration.roster.headerRow})${registration.roster.existing ? ', already there before' : ''}.`
+        : `\n⚠️ Not added to the roster tab: ${registration.roster.error}. Add it by hand.`
+      : null,
+    '',
+    '-# Emails, dates of birth, Discord IDs and SteamID64s are on the registrations tab.'
+  ].filter((line) => line !== null).join('\n');
+  return {
+    title: `📝 #${registration.number} · ${team.name}`.slice(0, 256),
+    description: description.slice(0, 4096),
+    color: info.color,
+    footer: `${registration.season} · ${registration.id}`,
+    thumbnail: team.logoId ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(team.logoId)}&sz=w256` : null
+  };
+}
+
+// The public panel with the Register button. Before the opening time it says when sign-ups start
+// (with a countdown) and the button is off, labelled with the time.
+export function panelCard(settings = {}, counts = {}, now = Date.now()) {
+  const state = registrationState(settings, now);
+  const showForm = state.open || Boolean(state.upcoming);
+  const intro = [
+    state.upcoming ? 'Captains: the button below turns on when registration opens. Then click it and fill out the form.' : 'Captains: click the button below and fill out the form.',
+    settings.fee ? `Entry is **${settings.fee}**.` : null,
+    'Staff review every sign-up; once your team is accepted you get the payment link by DM, and your spot is confirmed once payment is received.',
+    settings.cap ? `Spots are limited to **${settings.cap} teams**.` : 'Spots are limited.'
+  ].filter(Boolean).join(' ');
+  const description = [
+    intro,
+    state.upcoming ? `\n🗓️ Registration opens **${discordTime(opensMs(settings))}**.` : null,
+    showForm && settings.closesOn ? `${state.upcoming ? '' : '\n'}Registration closes at the end of **${formatLongDate(settings.closesOn)}** (ET).` : null,
+    settings.rulesUrl ? `**Rules:** ${settings.rulesUrl}` : null,
+    showForm ? null : `\n🔒 ${state.reason}`
+  ].filter((line) => line !== null).join('\n');
+  // What the form asks for, like a sign-up sheet's questions (shown early so teams can get ready).
+  const fields = showForm
+    ? [
+      { name: 'Team', value: `Name, FACEIT team link, Twitter, VRS team and logo (${LOGO_RULE})`, inline: true },
+      { name: 'Starting 5', value: 'FACEIT link, Discord and full name for each', inline: true },
+      { name: 'Subs and coach', value: 'Up to 2 subs and a coach, or none', inline: true },
+      { name: 'Good to know', value: 'Every player must be in this Discord. The bot fills in IGN, SteamID64 and nationality from FACEIT, and your answers are saved as you go.', inline: false }
+    ]
+    : [];
+  return {
+    title: `${settings.season || 'Team'} Registration`.slice(0, 256),
+    description: description.slice(0, 4096),
+    fields,
+    color: state.open ? 0x5865f2 : state.upcoming ? 0xf1c40f : 0x95a5a6,
+    footer: settings.cap ? `Teams paid: ${counts.paid || 0}/${settings.cap}` : `Teams paid: ${counts.paid || 0}`,
+    open: state.open,
+    upcoming: Boolean(state.upcoming),
+    buttonLabel: state.upcoming ? `Opens ${formatEastern(settings.opensAt)}` : 'Register Your Team'
+  };
+}
+
+// What the captain sees when they press Register again after submitting.
+// What the captain writes in the PayPal note, so staff know whose payment it is: the team name and
+// the captain's Discord ID. "Alpha Wolves - 200000000000000001"
+export function paymentNote(registration = {}) {
+  return `${String(registration.team?.name || '').replace(/`/g, "'")} - ${registration.captainId || ''}`;
+}
+
+// The line asking for it, ready to copy.
+export function paymentNoteLine(registration = {}) {
+  return `**In the PayPal note, write your team name and your Discord ID** so we know the payment is yours. Copy this: \`${paymentNote(registration)}\``;
+}
+
+export function captainStatusText(registration, settings = {}) {
+  const team = `**${registration.team?.name}**`;
+  const lines = {
+    waitlist: `🕒 ${team} is on the waitlist for **${registration.season}** (#${registration.number}, submitted <t:${unix(registration.submittedAt)}:R>). Staff will review it; you'll get the payment link by DM when your team is accepted.`,
+    accepted: `✅ ${team} is accepted into **${registration.season}**.${settings.paymentLink ? ` Pay the entry fee${settings.fee ? ` (${settings.fee})` : ''} here: ${settings.paymentLink}\n${paymentNoteLine(registration)}` : ''}\nYour spot is confirmed once payment is received.`,
+    paid: `💰 ${team} is confirmed for **${registration.season}**.`
+  };
+  return [lines[registration.status] || `${team}: ${STATUS_INFO[registration.status]?.label || registration.status}.`, '', 'To change your roster or details, open a ticket.'].join('\n');
+}
+
+export function captainMessage(kind, registration, settings = {}) {
+  const team = `**${registration.team?.name}**`;
+  const season = `**${registration.season}**`;
+  switch (kind) {
+    case 'submitted':
+      return `📝 ${team} is registered for ${season} (#${registration.number}) and is on the waitlist. Staff will review it, and when your team is accepted you'll get the payment link here.`;
+    case 'accepted':
+      return [
+        `✅ ${team} has been accepted into ${season}!`,
+        `Pay the entry fee${settings.fee ? ` (${settings.fee})` : ''} here: ${settings.paymentLink}`,
+        paymentNoteLine(registration),
+        'Your spot is confirmed once payment is received.'
+      ].join('\n');
+    case 'declined':
+      return [`❌ ${team}'s registration for ${season} was declined.`, registration.declineReason ? `Reason: ${registration.declineReason}` : null, 'Questions? Open a ticket.'].filter(Boolean).join('\n');
+    case 'paid':
+      return `💰 Payment received: ${team} is confirmed for ${season}. See you in the server!`;
+    default:
+      return '';
+  }
+}
+
+export function agreementOptions(settings = {}) {
+  return [
+    {
+      value: 'rules',
+      label: `My team and I understand the rules and guidelines of ${settings.season || 'the season'}`.slice(0, 100),
+      description: settings.rulesUrl && settings.rulesUrl.length <= 100 ? settings.rulesUrl : undefined
+    },
+    {
+      value: 'fee',
+      label: `My team will pay the entry fee${settings.fee ? ` (${settings.fee})` : ''}`.slice(0, 100),
+      description: "You're signing up for a waitlist spot; the payment link comes once you're accepted."
+    }
+  ].map(({ description, ...option }) => (description ? { ...option, description } : option));
+}

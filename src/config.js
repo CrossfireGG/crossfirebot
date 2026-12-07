@@ -67,6 +67,8 @@ export function getConfig() {
     throw new Error('SCHEDULE_SHEET_SECRET is required when SCHEDULE_SHEET_WEBHOOK_URL is set');
   }
 
+  const rosterSpreadsheetId = process.env.ROSTER_SPREADSHEET_ID || '1zgbcvzSqo3hxsH20PH51y2xrODODNnUfGMgLrJGinng';
+
   return {
     discordToken: process.env.DISCORD_TOKEN,
     discordClientId: process.env.DISCORD_CLIENT_ID,
@@ -144,7 +146,7 @@ export function getConfig() {
     // pinging these people (BignTallMatt). The sheet link goes on the card.
     // /roster-change: the roster sheet (Crossfire Player Tracking > Roster Tracking) and where
     // admins are told to update FACEIT (Roster Change Requests), pinging these roles.
-    rosterSpreadsheetId: process.env.ROSTER_SPREADSHEET_ID || '1zgbcvzSqo3hxsH20PH51y2xrODODNnUfGMgLrJGinng',
+    rosterSpreadsheetId,
     rosterSheetName: process.env.ROSTER_SHEET_NAME || 'Roster Tracking',
     // Every roster change adds rows here (made by the script the first time): Date, Team, Action,
     // Player (linked to FACEIT), Role/Spot, Requested by.
@@ -153,6 +155,17 @@ export function getConfig() {
     // Twitter, FACEIT and HLTV are written as hyperlinks showing this text (the tab uses "…").
     rosterLinkLabel: process.env.ROSTER_LINK_LABEL || '…',
     rosterChangePingRoleIds: parseCsvValue(process.env.ROSTER_CHANGE_PING_ROLE_IDS || process.env.ADMIN_ALERT_ROLE_IDS || ''),
+    // Team registration (/cf registration): each season gets three tabs on this spreadsheet (default:
+    // "2027 RnR"), copied from Roster Tracking so they look like it: "<season> Registrations" (every
+    // sign-up, for staff), "<season> Registrations (Public)" (no Discord, SteamID64, full names,
+    // emails or dates of birth) and "<season> Roster Tracking" (paid teams). The public tab can go
+    // on a spreadsheet of its own instead (REGISTRATION_PUBLIC_SPREADSHEET_ID), so the staff one is
+    // never shared. Logos are saved in this Drive folder of the sheet script's owner. The review
+    // channel is set with /cf registration (this is only the starting value).
+    registrationSpreadsheetId: process.env.REGISTRATION_SPREADSHEET_ID?.trim() || '1EcROTTWvRfO9O5_O1pEtZXEcYyg3DojnfM3tKgKuI1Q',
+    registrationPublicSpreadsheetId: process.env.REGISTRATION_PUBLIC_SPREADSHEET_ID?.trim() || '',
+    registrationLogoFolder: process.env.REGISTRATION_LOGO_FOLDER || 'Crossfire Registration Logos',
+    registrationReviewChannelId: /^\d{15,25}$/.test(String(process.env.REGISTRATION_REVIEW_CHANNEL_ID || '').trim()) ? String(process.env.REGISTRATION_REVIEW_CHANNEL_ID).trim() : null,
     // Crossfire Arena 10mans: when the draft on FACEIT is done, each team gets a private voice
     // channel in the Arena category and its players are dragged in; at the end everyone goes back
     // to the Queue. ARENA_ENABLED=false turns it off. ARENA_HUB_ID is the "Arena Queue" hub (the

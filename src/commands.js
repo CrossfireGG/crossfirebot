@@ -1,4 +1,4 @@
-import { ApplicationCommandType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
+import { ApplicationCommandType, ChannelType, ContextMenuCommandBuilder, SlashCommandBuilder } from 'discord.js';
 
 const roundChoices = [
   { name: 'All detected rounds', value: 'all' },
@@ -235,6 +235,25 @@ export const commands = [
       subcommand
         .setName('tickets')
         .setDescription('Post the "Open a ticket" panel (support, match issues, roster changes, applications) here')
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName('registration')
+        .setDescription('Team registration: open it (posts the Register panel here), close it, or see the sign-ups')
+        .addStringOption((option) => option.setName('action').setDescription('What to do').setRequired(true).addChoices(
+          { name: 'open or update (posts the Register panel in this channel)', value: 'open' },
+          { name: 'close (the Register button turns off)', value: 'close' },
+          { name: 'status (the sign-ups so far)', value: 'status' }
+        ))
+        .addStringOption((option) => option.setName('season').setDescription('Season name, e.g. Crossfire Season 8 (kept until you change it)').setRequired(false).setMaxLength(60))
+        .addStringOption((option) => option.setName('fee').setDescription('Entry fee as teams see it, e.g. $200 per team + $8 PayPal fee (none to clear)').setRequired(false).setMaxLength(100))
+        .addStringOption((option) => option.setName('payment_link').setDescription('Payment link DMed to each team when it is accepted (none to clear)').setRequired(false).setMaxLength(300))
+        .addStringOption((option) => option.setName('opens').setDescription('When sign-ups start, Eastern, e.g. 1/5 7pm (now = right away). The button is off until then').setRequired(false).setMaxLength(60))
+        .addStringOption((option) => option.setName('closes').setDescription('Last day to register, e.g. 1/15 (none = no end date)').setRequired(false))
+        .addIntegerOption((option) => option.setName('cap').setDescription('How many teams (0 = no cap); the panel shows Teams paid: X/cap').setRequired(false).setMinValue(0).setMaxValue(512))
+        .addChannelOption((option) => option.setName('review_channel').setDescription('Where staff review sign-ups: Accept, Decline, Mark paid (kept until you change it)').setRequired(false).addChannelTypes(ChannelType.GuildText))
+        .addStringOption((option) => option.setName('rules').setDescription('Rules link shown on the panel and the form (none to clear)').setRequired(false).setMaxLength(300))
+        .addStringOption((option) => option.setName('vrs_standings').setDescription('VRS standings link for the VRS team question (none to clear)').setRequired(false).setMaxLength(300))
     )
     .addSubcommand((subcommand) =>
       subcommand

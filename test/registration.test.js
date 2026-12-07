@@ -1,0 +1,539 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+import {
+  agreementOptions,
+  birthDateText,
+  buildRegistration,
+  draftMissing,
+  draftProblems,
+  emptyDraft,
+  logoFileName,
+  logoProblem,
+  panelCard,
+  parseBirthDate,
+  parseOpensAt,
+  planRegistrationSettings,
+  playerConflicts,
+  playersMissingFromFaceitTeam,
+  publicRegistrationBlock,
+  publicRegistrationBlocks,
+  readHltvOrBirth,
+  registrationActions,
+  registrationCard,
+  registrationConflict,
+  registrationBlock,
+  registrationCounts,
+  registrationLogLine,
+  registrationSheetName,
+  registrationState,
+  rosterTeamFromRegistration,
+  seasonTabNames,
+  settingsLines,
+  teamProblems,
+  validateTeam,
+  wizardView
+} from '../src/registration.js';
+import { fakeSpreadsheetApp, makeBook } from '../tools/fakeSpreadsheet.js';
+
+const TEAM_ID = '0a1b2c3d-0000-4000-8000-00000000000a';
+const NOW = Date.parse('2026-12-05T17:00:00Z'); // Dec 5, noon ET
+
+const player = (n, extra = {}) => ({
+  alias: `p${n}`,
+  fullName: `Player ${n}`,
+  discord: `user${n}`,
+  discordId: `10000000000000000${n}`,
+  nationality: 'United States',
+  faceit: `https://www.faceit.com/en/players/p${n}`,
+  hltv: '',
+  twitter: '',
+  steamId: `7656119800000000${n}`,
+  ...extra
+});
+
+function fullDraft() {
+  const draft = emptyDraft('Crossfire Season 8', 'u1');
+  draft.team = { name: 'Alpha', faceitTeamId: TEAM_ID, faceitUrl: `https://www.faceit.com/en/teams/${TEAM_ID}`, vrs: 'N/A', twitter: '', logo: 'https://drive.google.com/file/d/LOGO/view', logoId: 'LOGO' };
+  for (let i = 0; i < 5; i += 1) draft.players[i] = player(i + 1);
+  draft.contactEmail = 'cap@example.com';
+  draft.paypalEmail = 'pay@example.com';
+  return draft;
+}
+
+test('registration settings: first open needs a season and a review channel; later opens change only what is given', () => {
+  const first = planRegistrationSettings({}, { fee: '$200' }, { now: NOW });
+  assert.equal(first.ok, false);
+  assert.equal(first.errors.length, 2);
+  const opened = planRegistrationSettings({}, { season: '  Crossfire   Season 8 ', reviewChannelId: '123456789012345678', fee: '$200 per team + $8 PayPal fee', paymentLink: 'https://paypal.me/crossfire', closes: '1/15', cap: 48 }, { now: NOW });
+  assert.equal(opened.ok, true);
+  assert.deepEqual(
+    [opened.settings.season, opened.settings.closesOn, opened.settings.cap, opened.settings.paymentLink],
+    ['Crossfire Season 8', '2027-01-15', 48, 'https://paypal.me/crossfire'],
+    'a January close date in December is next year'
+  );
+  const later = planRegistrationSettings(opened.settings, { paymentLink: 'none', cap: 0 }, { now: NOW });
+  assert.deepEqual([later.settings.paymentLink, later.settings.cap, later.settings.fee, later.newSeason], ['', null, '$200 per team + $8 PayPal fee', false]);
+  assert.equal(planRegistrationSettings(opened.settings, { season: 'Crossfire Season 9' }, { now: NOW }).newSeason, true);
+  assert.match(planRegistrationSettings(opened.settings, { closes: '12/1/2026' }, { now: NOW }).errors[0], /in the past/);
+  assert.match(planRegistrationSettings(opened.settings, { rules: 'not a link', rulesUrl: 'www.x.com' }, { now: NOW }).errors[0], /https/);
+});
+
+test('registration is open until the end of the close date, Eastern', () => {
+  const settings = { season: 'S8', open: true, closesOn: '2026-12-05' };
+  assert.equal(registrationState(settings, Date.parse('2026-12-06T04:30:00Z')).open, true, '11:30 PM ET on the 5th');
+  assert.match(registrationState(settings, Date.parse('2026-12-06T05:30:00Z')).reason, /closed on December 5, 2026/);
+  assert.match(registrationState({ season: 'S8', open: false }).reason, /closed/);
+  assert.equal(registrationState({}).open, false);
+});
+
+test('registration opening time: read in Eastern time, daylight saving included', () => {
+  const jan5at7pm = Date.parse('2027-01-06T00:00:00Z'); // 7 PM EST
+  assert.equal(parseOpensAt('1/5 7pm', NOW), jan5at7pm, 'a January date in December is next year');
+  assert.equal(parseOpensAt('Jan 5, 2027 at 7:00 PM ET', NOW), jan5at7pm);
+  assert.equal(parseOpensAt('2027-01-05 19:00', NOW), jan5at7pm);
+  assert.equal(parseOpensAt('1/5/2027 7:30 p.m.', NOW), jan5at7pm + 30 * 60_000);
+  assert.equal(parseOpensAt('1/5', NOW), Date.parse('2027-01-05T05:00:00Z'), 'a date alone is midnight at its start');
+  assert.equal(parseOpensAt('Jan 5', NOW), Date.parse('2027-01-05T05:00:00Z'));
+  assert.equal(parseOpensAt('6/1 7pm', NOW), Date.parse('2027-06-01T23:00:00Z'), '7 PM EDT in summer');
+  assert.equal(parseOpensAt('12/7 9am', NOW), Date.parse('2026-12-07T14:00:00Z'));
+  for (const bad of ['', '7pm', 'soon', '13/40 7pm', '1/5 25:00']) assert.equal(parseOpensAt(bad, NOW), null, bad);
+});
+
+test('registration settings: opens: sets when sign-ups start; now clears it; it must be ahead and before the close date', () => {
+  const base = { season: 'Crossfire Season 8', reviewChannelId: '1', closesOn: '2027-01-15' };
+  const set = planRegistrationSettings(base, { opens: '12/7 7pm' }, { now: NOW });
+  assert.equal(set.ok, true);
+  assert.equal(set.settings.opensAt, '2026-12-08T00:00:00.000Z');
+  assert.equal(planRegistrationSettings(set.settings, { fee: '$200' }, { now: NOW }).settings.opensAt, '2026-12-08T00:00:00.000Z', 'kept until changed');
+  assert.equal(planRegistrationSettings(set.settings, { opens: 'now' }, { now: NOW }).settings.opensAt, null);
+  assert.equal(planRegistrationSettings(set.settings, { opens: 'none' }, { now: NOW }).settings.opensAt, null);
+  assert.match(planRegistrationSettings(base, { opens: '12/5 9am' }, { now: NOW }).errors[0], /`opens:` Dec 5, 2026, 9:00 AM ET has already passed/);
+  assert.match(planRegistrationSettings(base, { opens: 'whenever' }, { now: NOW }).errors[0], /Couldn't read `opens:` "whenever"/);
+  assert.match(planRegistrationSettings(base, { opens: '1/20 7pm' }, { now: NOW }).errors[0], /would open \(Jan 20, 2027, 7:00 PM ET\) after it closes \(end of January 15, 2027\)/);
+  assert.match(planRegistrationSettings(set.settings, { closes: '12/6' }, { now: NOW }).errors[0], /after it closes/, 'moving the close date before the opening is caught too');
+  // Last season's opening time, long past, doesn't get in the way.
+  assert.equal(planRegistrationSettings({ ...base, opensAt: '2025-01-01T00:00:00.000Z' }, { closes: '12/20' }, { now: NOW }).ok, true);
+});
+
+test('registration before its opening time: the panel is up with a countdown, the button is off', () => {
+  const opensAt = '2026-12-08T00:00:00.000Z'; // Dec 7, 7 PM ET
+  const unix = Date.parse(opensAt) / 1000;
+  const settings = { season: 'S8', open: true, opensAt, closesOn: '2027-01-15', cap: 32 };
+  const before = registrationState(settings, NOW);
+  assert.deepEqual([before.open, before.upcoming, before.opensMs], [false, true, Date.parse(opensAt)]);
+  assert.equal(before.reason, `S8 registration opens <t:${unix}:F> (<t:${unix}:R>).`);
+  assert.equal(registrationState(settings, Date.parse(opensAt)).open, true, 'open at the minute');
+  assert.equal(registrationState({ ...settings, open: false }, NOW).upcoming, undefined, 'closed by staff is closed');
+
+  const panel = panelCard(settings, {}, NOW);
+  assert.deepEqual([panel.open, panel.upcoming, panel.buttonLabel, panel.color], [false, true, 'Opens Dec 7, 2026, 7:00 PM ET', 0xf1c40f]);
+  assert.ok(panel.description.startsWith('Captains: the button below turns on when registration opens.'));
+  assert.ok(panel.description.includes(`🗓️ Registration opens **<t:${unix}:F> (<t:${unix}:R>)**.\nRegistration closes at the end of **January 15, 2027** (ET).`));
+  assert.doesNotMatch(panel.description, /🔒/);
+  assert.equal(panel.fields.length, 4, 'teams can see what the form asks for and get ready');
+  const after = panelCard(settings, {}, Date.parse(opensAt));
+  assert.deepEqual([after.open, after.upcoming, after.buttonLabel], [true, false, 'Register Your Team']);
+  assert.doesNotMatch(after.description, /opens/);
+
+  assert.ok(settingsLines(settings, NOW).includes(`**Opens:** <t:${unix}:F> (<t:${unix}:R>); the Register button is off until then`));
+  assert.ok(settingsLines(settings, Date.parse(opensAt)).includes('**Opens:** right away'));
+  assert.ok(settingsLines({}, NOW).includes('**Opens:** right away'));
+});
+
+test('team details: the FACEIT link must be a team page; VRS N/A spellings are tidied', () => {
+  const ok = validateTeam({ name: ' Alpha  Squad ', faceit: `https://www.faceit.com/en/teams/${TEAM_ID}/leagues`, twitter: '@alpha', vrs: 'n/a' });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.team, { name: 'Alpha Squad', faceitTeamId: TEAM_ID, faceitUrl: `https://www.faceit.com/en/teams/${TEAM_ID}`, twitter: 'https://x.com/alpha', vrs: 'N/A' });
+  const bad = validateTeam({ name: '', faceit: 'https://www.faceit.com/en/players/someone', vrs: '' });
+  assert.equal(bad.errors.length, 3);
+});
+
+test('logos: PNGs up to 8 MB, named after the season and team', () => {
+  assert.equal(logoProblem({ contentType: 'image/png', size: 1000 }), null);
+  assert.match(logoProblem({ contentType: 'application/pdf', size: 10 }), /must be a PNG file/);
+  assert.match(logoProblem({ contentType: 'image/png', size: 9 * 1024 * 1024 }), /too big/);
+  assert.equal(logoFileName('Crossfire Season 8', 'A/B: Team?'), 'Crossfire Season 8 - A B Team.png');
+});
+
+test('the form lists what is still needed; a logo that could not be saved does not block it', () => {
+  const draft = emptyDraft('S8', 'u1');
+  assert.deepEqual(draftMissing(draft), ['team details', 'team logo', 'Starter 1', 'Starter 2', 'Starter 3', 'Starter 4', 'Starter 5']);
+  const full = fullDraft();
+  assert.deepEqual(draftMissing(full), []);
+  assert.deepEqual(draftMissing({ ...full, team: { ...full.team, logo: '', logoError: true } }), []);
+  const view = wizardView(full, { season: 'S8', vrsUrl: 'https://vrs.example' });
+  assert.equal(view.complete, true);
+  assert.equal(view.slotOptions.length, 8);
+  assert.deepEqual(view.slotOptions.map((option) => option.description).slice(4, 6), ['Edit this player', 'Optional']);
+  assert.equal(view.removeOptions.length, 5);
+  assert.match(view.description, /VRS standings: https:\/\/vrs\.example/);
+  assert.equal(view.startersIn, true);
+  assert.deepEqual(draftProblems(full), []);
+
+  // Five starters in, but the team FACEIT link was typed wrong: Review & submit is on, and the form
+  // shows what was typed and why it isn't accepted (not "Not filled in yet").
+  const typo = { ...full, team: { ...full.team, faceitTeamId: null, faceitUrl: 'asd' } };
+  const typoView = wizardView(typo, { season: 'S8' });
+  assert.deepEqual([typoView.complete, typoView.startersIn], [false, true]);
+  assert.match(typoView.description, /⚠️ Team FACEIT link `asd` isn't a FACEIT team page/);
+  assert.doesNotMatch(typoView.description, /Not filled in yet/);
+  assert.deepEqual(draftProblems(typo), ["Team FACEIT link `asd` isn't a FACEIT team page. Paste your team's page, like `https://www.faceit.com/en/teams/…`."]);
+  const gone = { ...full.team, faceitTeamId: null, faceitUrl: 'https://www.faceit.com/en/teams/0a1b2c3d-0000-4000-8000-00000000000a' };
+  assert.match(teamProblems(gone)[0], /There's no FACEIT team at/);
+  assert.deepEqual(draftProblems({ ...draft, team: full.team, players: [full.players[0]] }), ['Starter 2, Starter 3, Starter 4, Starter 5 are still empty.']);
+  assert.equal(wizardView({ ...full, players: [full.players[0]] }).startersIn, false);
+  assert.match(wizardView(draft).description, /Not filled in yet/);
+});
+
+test('a player can only be on one roster: same slot twice, or another team this season', () => {
+  const draft = fullDraft();
+  const twin = player(9, { steamId: draft.players[0].steamId });
+  assert.deepEqual(playerConflicts(twin, { draftPlayers: draft.players, index: 5 }).map((entry) => [entry.label, entry.matchedOn]), [['Starter 1', ['SteamID64']]]);
+  assert.deepEqual(playerConflicts(draft.players[0], { draftPlayers: draft.players, index: 0 }), [], 'editing a player is not a clash with itself');
+  const other = { id: 'reg1', season: 'Crossfire Season 8', status: 'waitlist', team: { name: 'Beta' }, players: [player(7, { discordId: draft.players[2].discordId })] };
+  const declined = { ...other, id: 'reg2', status: 'declined' };
+  const lastSeason = { ...other, id: 'reg3', season: 'Crossfire Season 7' };
+  const clashes = playerConflicts(draft.players[2], { registrations: [other, declined, lastSeason], season: 'Crossfire Season 8' });
+  assert.deepEqual(clashes.map((entry) => [entry.teamName, entry.matchedOn]), [['Beta', ['Discord']]], 'declined teams and other seasons do not count');
+});
+
+test('a registration is refused for a second sign-up, a taken team name or FACEIT team, or a taken player', () => {
+  const fields = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap', nowIso: '2026-12-05T17:00:00.000Z' }) };
+  assert.equal(fields.status, 'waitlist');
+  assert.equal(fields.players.filter(Boolean).length, 5);
+  assert.equal('fromFaceit' in fields.players[0], false);
+  const existing = (patch) => ({ id: 'reg1', number: 1, season: 'Crossfire Season 8', status: 'waitlist', captainId: 'x', registrantId: 'x', team: { name: 'Other', faceitTeamId: 'other' }, players: [], ...patch });
+  assert.equal(registrationConflict([existing({})], fields), null);
+  assert.match(registrationConflict([existing({ captainId: 'c1', team: { name: 'Old' } })], fields), /already registered \*\*Old\*\* \(#1\)/);
+  assert.match(registrationConflict([existing({ team: { name: 'ALPHA!' } })], fields), /team called \*\*ALPHA!\*\*/);
+  assert.match(registrationConflict([existing({ team: { name: 'Renamed', faceitTeamId: TEAM_ID } })], fields), /FACEIT team is already registered/);
+  assert.match(registrationConflict([existing({ players: [player(3)] })], fields), /\*\*p3\*\* is already on \*\*Other\*\*/);
+  assert.equal(registrationConflict([existing({ captainId: 'c1', status: 'withdrawn' })], fields), null, 'a withdrawn sign-up frees everything');
+});
+
+// A sheet cell's text: a link cell is { text, url }.
+const cellText = (cell) => (cell && typeof cell === 'object' ? cell.text : cell);
+
+test("the registrations tab block: Roster Tracking's columns, then the registration's own with the times", () => {
+  const registration = {
+    ...buildRegistration(fullDraft(), { captainId: '200000000000000001', captainName: 'cap', registrantId: '200000000000000001', registrantName: 'cap', nowIso: '2026-12-05T17:00:00.000Z' }),
+    id: 'reg1',
+    number: 4,
+    status: 'paid',
+    acceptedAt: '2026-12-06T02:30:00.000Z',
+    paidAt: '2026-12-07T15:05:00.000Z',
+    statusChangedAt: '2026-12-07T15:05:00.000Z',
+    statusChangedByName: 'staffer'
+  };
+  const block = registrationBlock(registration, { linkLabel: '…' });
+  assert.equal(block.rows.length, 11, 'a Roster Tracking block');
+  assert.ok(block.rows.every((row) => row.length === 21), 'A-U');
+  const [header, team, players] = block.rows;
+  assert.deepEqual(header.slice(0, 9), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo'], 'the same columns as Roster Tracking');
+  assert.deepEqual(players.slice(0, 11), ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', 'Discord ID', 'Date of Birth']);
+  const at = (name) => cellText(team[header.indexOf(name)]);
+  assert.deepEqual([team[0], at('Team'), at('Captain'), at('VRS')], ['Team Info', 'Alpha', 'cap', 'N/A']);
+  assert.deepEqual(team[header.indexOf('FACEIT')], { text: 'faceit.com/...', url: `https://www.faceit.com/en/teams/${TEAM_ID}` });
+  assert.deepEqual(team[header.indexOf('Logo')], { text: 'Logo', url: 'https://drive.google.com/file/d/LOGO/view' });
+  assert.equal(at('Registration #'), '4');
+  assert.equal(at('Status'), 'Paid');
+  assert.equal(at('Applied'), 'Dec 5, 2026, 12:00 PM ET', 'when the team applied, Eastern');
+  assert.equal(at('Accepted'), 'Dec 5, 2026, 9:30 PM ET');
+  assert.equal(at('Paid'), 'Dec 7, 2026, 10:05 AM ET');
+  assert.deepEqual([at('Changed by'), at('Contact Email'), at('PayPal Email'), at('Captain Discord ID'), at('Registered by')], ['staffer', 'cap@example.com', 'pay@example.com', '200000000000000001', 'cap']);
+  assert.deepEqual([block.key, block.keyColumn], ['4', 10], 'found again by its Registration # in J');
+  const starter3 = block.rows[5];
+  assert.deepEqual(starter3.slice(0, 3), ['Starter 3:', 'p3', 'user3']);
+  assert.deepEqual(starter3[4], { text: '…', url: 'https://www.faceit.com/en/players/p3' });
+  assert.deepEqual(starter3.slice(6, 10), ['United States', '76561198000000003', 'Player 3', '100000000000000003']);
+  assert.deepEqual(block.rows[10].slice(0, 3), ['Coach:', '', ''], 'an empty slot');
+  const blank = registrationBlock(null);
+  assert.deepEqual(blank.rows.map((row) => row[0]), ['', 'Team Info', 'Player Info', 'Starter 1:', 'Starter 2:', 'Starter 3:', 'Starter 4:', 'Starter 5:', 'Sub 1:', 'Sub 2:', 'Coach:'], 'labels only, for a new tab');
+  assert.ok(blank.rows[1].slice(1).every((cell) => cell === ''));
+  assert.equal(registrationSheetName('Crossfire: Season 8'), 'Crossfire Season 8 Registrations');
+  assert.deepEqual(seasonTabNames('Crossfire Season 8'), { registrations: 'Crossfire Season 8 Registrations', public: 'Crossfire Season 8 Registrations (Public)', roster: 'Crossfire Season 8 Roster Tracking' });
+});
+
+test('the public tab: active teams in sign-up order, nothing private on it', () => {
+  const signUp = (number, status, name, extra = {}) => ({
+    ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: '100000000000000002', captainName: 'cap', registrantId: 'r', registrantName: 'cap', nowIso: '2026-12-05T17:00:00.000Z' }),
+    id: `reg${number}`,
+    number,
+    status,
+    ...extra
+  });
+  const all = [signUp(3, 'paid', 'Gamma'), signUp(1, 'waitlist', 'Alpha'), signUp(2, 'declined', 'Beta', { declineReason: 'full' }), signUp(4, 'withdrawn', 'Delta'), signUp(5, 'accepted', 'Echo')];
+  const blocks = publicRegistrationBlocks(all, { linkLabel: '…' });
+  assert.deepEqual(blocks.map((block) => block[1][1]), ['Alpha', 'Gamma', 'Echo'], 'declined and withdrawn teams are left off');
+  const [header, team, players, starter1] = blocks[0];
+  assert.deepEqual(header, ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied']);
+  assert.deepEqual([team[2], team[7], team[8]], ['p2', 'Waitlist', 'Dec 5, 2026, 12:00 PM ET'], "the captain by their IGN, the status and when they applied");
+  assert.deepEqual(players, ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', '']);
+  assert.deepEqual([starter1[0], starter1[1], starter1[5]], ['Starter 1:', 'p1', 'United States']);
+  const text = JSON.stringify(blocks);
+  for (const secret of ['user1', '100000000000000001', '76561198000000001', 'Player 1', 'cap@example.com', 'pay@example.com', 'full']) {
+    assert.ok(!text.includes(secret), `${secret} isn't on the public tab`);
+  }
+  assert.equal(publicRegistrationBlock({ ...all[1], captainId: 'manager' })[1][2], '', "a captain who isn't playing has no IGN to show");
+  assert.deepEqual(publicRegistrationBlocks([]).map((block) => block[1][0]), ['Team Info'], 'no teams yet: a block of labels');
+});
+
+test('the REGISTRATION LOG line: when, which team, what happened, who', () => {
+  const registration = {
+    number: 3,
+    team: { name: 'Alpha Wolves' },
+    registrantName: 'alexcap',
+    submittedAt: '2026-12-07T02:30:00.000Z',
+    statusChangedAt: '2026-12-08T18:00:00.000Z',
+    statusChangedByName: 'staffer',
+    declineReason: 'Roster is incomplete'
+  };
+  assert.equal(registrationLogLine(registration, 'submitted'), 'Dec 6, 2026, 9:30 PM ET · #3 Alpha Wolves · Applied · by alexcap');
+  assert.equal(registrationLogLine(registration, 'accept'), 'Dec 8, 2026, 1:00 PM ET · #3 Alpha Wolves · Accepted · by staffer');
+  assert.equal(registrationLogLine(registration, 'decline'), 'Dec 8, 2026, 1:00 PM ET · #3 Alpha Wolves · Declined: Roster is incomplete · by staffer');
+  assert.equal(registrationLogLine(registration, 'reopen'), 'Dec 8, 2026, 1:00 PM ET · #3 Alpha Wolves · Moved back to the waitlist · by staffer');
+  assert.equal(registrationLogLine(registration, 'edit'), '');
+});
+
+test('date of birth: typed many ways, saved one way; nonsense, the future and two-digit years refused', () => {
+  for (const typed of ['03/14/2007', '3/14/2007', '3-14-2007', '03.14.2007', '2007-03-14', 'March 14, 2007', 'Mar 14 2007', '14 March 2007', '14/03/2007', ' 3 / 14 / 2007 ']) {
+    assert.deepEqual(parseBirthDate(typed, NOW), { ok: true, iso: '2007-03-14' }, typed);
+  }
+  assert.equal(parseBirthDate('03/04/2007', NOW).iso, '2007-03-04', 'month first when either way works');
+  assert.equal(parseBirthDate('', NOW).error, 'Date of birth is required for a player with no HLTV profile.');
+  assert.match(parseBirthDate('03/14/07', NOW).error, /`03\/14\/07` isn't a date the bot can read\. Type it as MM\/DD\/YYYY/);
+  assert.match(parseBirthDate('yesterday', NOW).error, /isn't a date the bot can read/);
+  assert.match(parseBirthDate('02/30/2007', NOW).error, /`02\/30\/2007` isn't a real date/);
+  assert.match(parseBirthDate('13/13/2007', NOW).error, /isn't a real date/);
+  assert.match(parseBirthDate('01/01/2030', NOW).error, /is in the future/);
+  assert.match(parseBirthDate('01/01/1900', NOW).error, /too long ago/);
+  // The player form's one box: an HLTV link, or a date of birth.
+  assert.deepEqual(readHltvOrBirth('https://www.hltv.org/player/1/p1', NOW), { ok: true, hltv: 'https://www.hltv.org/player/1/p1', dob: '' });
+  assert.deepEqual(readHltvOrBirth('hltv.org/player/1/p1', NOW), { ok: true, hltv: 'hltv.org/player/1/p1', dob: '' });
+  assert.deepEqual(readHltvOrBirth('3/14/2007', NOW), { ok: true, hltv: '', dob: '2007-03-14' });
+  assert.match(readHltvOrBirth('n/a', NOW).error, /^HLTV link or date of birth is missing\./);
+  assert.match(readHltvOrBirth('', NOW).error, /is missing/);
+  assert.match(readHltvOrBirth('s1mple', NOW).error, /^`s1mple` isn't an HLTV link or a date of birth\./);
+  assert.match(readHltvOrBirth('3/14/07', NOW).error, /^Date of birth `3\/14\/07` isn't a date the bot can read/);
+  assert.equal(birthDateText('2007-03-14'), '03/14/2007');
+  assert.equal(birthDateText('3/14'), '3/14', 'what was typed, when it is not a date');
+  assert.equal(birthDateText(undefined), '');
+});
+
+test('a player with no HLTV: date of birth on the form and the sheet, never on the staff card', () => {
+  const draft = fullDraft();
+  draft.players[1] = player(2, { dob: '2007-03-14' });
+  draft.players[2] = player(3, { hltv: 'https://www.hltv.org/player/3/p3' });
+  assert.match(wizardView(draft, {}).description, /\*\*Starter 2\*\* · p2 \(Player 2\) · [^\n]* · SteamID64 76561198000000002 · no HLTV, born 03\/14\/2007\n/);
+  const registration = { ...buildRegistration(draft, { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 5 };
+  const { rows } = registrationBlock(registration);
+  const dobColumn = rows[2].indexOf('Date of Birth');
+  assert.equal(rows[4][dobColumn], '03/14/2007', 'Starter 2, on the registrations tab');
+  assert.equal(rows[5][dobColumn], '', 'Starter 3 has an HLTV profile');
+  assert.ok(!JSON.stringify(publicRegistrationBlock(registration)).includes('2007'), 'never on the public tab');
+  const card = registrationCard(registration).description;
+  assert.match(card, /\*\*Starter 2\*\* · [^\n]* · no HLTV \(date of birth on the sheet\)/);
+  assert.match(card, /\*\*Starter 3\*\* · [^\n]* · \[HLTV\]\(https:\/\/www\.hltv\.org\/player\/3\/p3\)/);
+  assert.doesNotMatch(card, /2007|03\/14/, 'not in Discord');
+  assert.match(card, /Emails, dates of birth, Discord IDs and SteamID64s are on the registrations tab/);
+  assert.equal(rosterTeamFromRegistration(registration).players[1].dob, undefined, 'not on the roster tab');
+});
+
+test('the roster tab block: captain by Discord username, N/A VRS left empty, all eight slots', () => {
+  const registration = buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'capname', registrantId: 'c1', registrantName: 'capname' });
+  const team = rosterTeamFromRegistration(registration);
+  assert.deepEqual([team.teamName, team.captain, team.vrs, team.players.length], ['Alpha', 'capname', '', 8]);
+  assert.deepEqual(team.players[0], { alias: 'p1', discord: 'user1', twitter: '', faceit: 'https://www.faceit.com/en/players/p1', hltv: '', nationality: 'United States', steamId: '76561198000000001', fullName: 'Player 1' });
+  assert.deepEqual(team.players[7], {});
+});
+
+test('cards: buttons follow the status; the panel counts paid teams against the cap', () => {
+  assert.deepEqual(registrationActions('waitlist'), ['accept', 'decline']);
+  assert.deepEqual(registrationActions('accepted'), ['paid', 'decline']);
+  assert.deepEqual(registrationActions('paid'), []);
+  assert.deepEqual(registrationActions('withdrawn'), ['reopen']);
+  const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'r1', registrantName: 'manager', nowIso: '2026-12-05T17:00:00.000Z' }), id: 'reg1', number: 4, notes: ['Not on the FACEIT team yet: p2'] };
+  const card = registrationCard(registration);
+  assert.equal(card.title, '📝 #4 · Alpha');
+  assert.match(card.description, /Registered by:\*\* <@r1>/);
+  assert.match(card.description, /⚠️ Not on the FACEIT team yet: p2/);
+  assert.doesNotMatch(card.description, /pay@example\.com|cap@example\.com/, 'emails stay on the sheet');
+  assert.equal(card.thumbnail, 'https://drive.google.com/thumbnail?id=LOGO&sz=w256');
+  const counts = registrationCounts([{ season: 'S8', status: 'paid' }, { season: 'S8', status: 'waitlist' }, { season: 'S8', status: 'declined' }, { season: 'S7', status: 'paid' }], 'S8');
+  assert.deepEqual([counts.total, counts.paid, counts.waitlist], [2, 1, 1]);
+  const panel = panelCard({ season: 'S8', open: true, cap: 48, fee: '$200', closesOn: '2027-01-15' }, counts, NOW);
+  assert.equal(panel.footer, 'Teams paid: 1/48');
+  assert.match(panel.description, /closes at the end of \*\*January 15, 2027\*\*/);
+  assert.ok(panel.description.includes('Entry is **$200**.') && panel.description.includes('Spots are limited to **48 teams**.'));
+  assert.equal(panel.fields.length, 4);
+  assert.ok(panel.fields.every((field) => field.name.length <= 256 && field.value.length <= 1024));
+  assert.deepEqual(panelCard({ season: 'S8', open: false }, counts, NOW).fields, [], 'nothing to fill in once closed');
+  assert.equal(panelCard({ season: 'S8', open: false }, counts, NOW).open, false);
+  for (const option of agreementOptions({ season: 'S'.repeat(120), fee: 'F'.repeat(120), rulesUrl: 'https://rules.example' })) {
+    assert.ok(option.label.length <= 100 && (!option.description || option.description.length <= 100));
+  }
+});
+
+test('players not on the FACEIT team yet', () => {
+  const players = [player(1), player(2), null];
+  assert.deepEqual(playersMissingFromFaceitTeam(players, { members: [{ nickname: 'P1' }] }), ['p2']);
+  assert.deepEqual(playersMissingFromFaceitTeam(players, null), []);
+});
+
+// --- The sheet script's season tabs, on pretend spreadsheets ---------------------------------
+
+const LOOK = { head: '#073763', info: '#cfe2f3', divider: '#434343' };
+const SEASON = 'Crossfire Season 8';
+const TABS = seasonTabNames(SEASON);
+
+// The real script against two pretend spreadsheets: "tracking" with Roster Tracking as it is now
+// (two teams, dividers, the ROSTER CHANGE HISTORY box in K-P), and an empty "rnr" (2027 RnR).
+function seasonScript({ template = true } = {}) {
+  const books = { tracking: makeBook('tracking'), rnr: makeBook('rnr') };
+  globalThis.SpreadsheetApp = fakeSpreadsheetApp(books);
+  globalThis.ContentService = { createTextOutput: (text) => ({ setMimeType: () => ({ text }), text }), MimeType: { JSON: 'json' } };
+  const source = fs.readFileSync(new URL('../docs/schedule-log-apps-script.gs', import.meta.url), 'utf8');
+  const fns = new Function(`${source}; return { setupRegistrationSeason, syncRegistration, addRosterTeam, rosterBlockRows_ };`)();
+  const roster = books.tracking.insertSheet('Roster Tracking');
+  ['Old Guard', 'Night Owls'].forEach((teamName, index) => {
+    const start = 1 + index * 12;
+    roster.getRange(start, 1, 11, 9).setValues(fns.rosterBlockRows_({ teamName, captain: `cap${index}`, players: [{ alias: `old${index}`, steamId: '76561198000000099', fullName: 'Old Player' }] }));
+    roster.getRange(start, 1, 1, 9).setBackground(LOOK.head);
+    roster.getRange(start + 1, 1, 1, 9).setBackground(LOOK.info);
+    roster.getRange(start + 2, 1, 1, 9).setBackground(LOOK.head);
+    roster.getRange(start + 11, 1, 1, 9).setBackground(LOOK.divider);
+  });
+  roster.getRange(1, 11).setValue('ROSTER CHANGE HISTORY');
+  roster.getRange(1, 11, 1, 6).merge().setBackground(LOOK.head);
+  for (let row = 2; row <= 24; row += 1) roster.getRange(row, 11, 1, 6).merge().setBackground(LOOK.info);
+  roster.getRange(2, 11).setValue('Nov 16, 2026 · Old Guard · Added · old0 · Starter 1 · by cap0');
+  const target = {
+    spreadsheetId: 'rnr',
+    templateSpreadsheetId: template ? 'tracking' : 'nowhere',
+    templateSheetName: 'Roster Tracking',
+    linkLabel: '…'
+  };
+  const call = (name, body) => JSON.parse(fns[name]({ ...target, ...body }).text);
+  const setup = () => call('setupRegistrationSeason', {
+    tabs: TABS,
+    blank: { registrations: registrationBlock(null).rows, public: publicRegistrationBlocks([])[0] }
+  });
+  return { books, call, setup };
+}
+
+const bg = (books, tab, r, c) => books.rnr.cell(tab, r, c)?.style?.bg || null;
+
+test('sheet script: a new season gets its three tabs, copied from Roster Tracking and emptied', () => {
+  const { books, setup } = seasonScript();
+  const made = setup();
+  assert.deepEqual(made.created, [TABS.registrations, TABS.public, TABS.roster]);
+  assert.deepEqual(setup().existing, [TABS.registrations, TABS.public, TABS.roster], 'made once');
+  assert.equal(books.tracking.text('Roster Tracking')[1][1], 'Old Guard', 'Roster Tracking itself is untouched');
+
+  // The season's roster tab: one empty block, its look and the history box kept, its lines cleared.
+  const roster = books.rnr.text(TABS.roster);
+  assert.deepEqual(roster.map((row) => row[0]), ['', 'Team Info', 'Player Info', 'Starter 1:', 'Starter 2:', 'Starter 3:', 'Starter 4:', 'Starter 5:', 'Sub 1:', 'Sub 2:', 'Coach:']);
+  assert.ok(roster.slice(3).every((row) => row.slice(1, 9).every((cell) => cell === '')), 'no players left');
+  assert.equal(roster[1][1], '', 'no team');
+  assert.equal(roster[0][10], 'ROSTER CHANGE HISTORY');
+  assert.ok(roster.slice(1).every((row) => !row[10]), 'last season\'s lines are gone');
+  assert.equal(books.rnr.getSheetByName(TABS.roster).getMaxRows(), 12, 'one block and its divider');
+  assert.deepEqual([bg(books, TABS.roster, 1, 2), bg(books, TABS.roster, 12, 1)], [LOOK.head, LOOK.divider], 'the same look');
+
+  // The registrations tab: the registration's columns J-U look like column I; the box moved to W.
+  const regs = books.rnr.text(TABS.registrations);
+  assert.deepEqual(regs[0].slice(8, 13), ['Logo', 'Registration #', 'Status', 'Applied', 'Accepted']);
+  assert.deepEqual(regs[2].slice(8, 11), ['Full Name', 'Discord ID', 'Date of Birth']);
+  assert.equal(regs[0][22], 'REGISTRATION LOG', 'where Roster Tracking has its history box (now W)');
+  assert.deepEqual([bg(books, TABS.registrations, 1, 10), bg(books, TABS.registrations, 1, 21), bg(books, TABS.registrations, 2, 15)], [LOOK.head, LOOK.head, LOOK.info]);
+
+  // The public tab: its own headers, no history box.
+  const pub = books.rnr.text(TABS.public);
+  assert.deepEqual(pub[0].slice(0, 9), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied']);
+  assert.ok(pub.every((row) => row.slice(9).every((cell) => cell === '')), 'nothing after I');
+  assert.equal(books.rnr.getSheetByName(TABS.public).getRange(1, 11).getMergedRanges().length, 0);
+});
+
+test('sheet script: sign-ups go in blocks with their times, the log gets a line, the public tab follows', () => {
+  const { books, call, setup } = seasonScript();
+  setup();
+  const signUp = (number, name, status = 'waitlist', extra = {}) => ({
+    ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: '100000000000000001', captainName: 'cap', registrantId: 'r', registrantName: `${name.toLowerCase()}cap`, nowIso: `2026-12-0${4 + number}T17:00:00.000Z` }),
+    id: `reg${number}`,
+    number,
+    status,
+    ...extra
+  });
+  const sync = (registration, all, event) => {
+    const block = registrationBlock(registration);
+    return call('syncRegistration', {
+      sheetName: TABS.registrations,
+      key: block.key,
+      keyColumn: block.keyColumn,
+      rows: block.rows,
+      logLine: registrationLogLine(registration, event),
+      publicSheetName: TABS.public,
+      publicBlocks: publicRegistrationBlocks(all)
+    });
+  };
+  const alpha = signUp(1, 'Alpha');
+  const bravo = signUp(2, 'Bravo');
+  assert.deepEqual([sync(alpha, [alpha], 'submitted').row, sync(bravo, [alpha, bravo], 'submitted').row], [2, 14], 'the first empty block, then a new one');
+  let regs = books.rnr.text(TABS.registrations);
+  assert.deepEqual([regs[1][1], regs[1][9], regs[1][10], regs[1][11]], ['Alpha', '1', 'Waitlist', 'Dec 5, 2026, 12:00 PM ET'], 'Team, Registration #, Status, Applied');
+  assert.deepEqual([regs[13][1], regs[13][11]], ['Bravo', 'Dec 6, 2026, 12:00 PM ET']);
+  assert.equal(books.rnr.cell(TABS.registrations, 4, 8).v, '76561198000000001', 'SteamID64 kept as text, every digit');
+  assert.equal(books.rnr.cell(TABS.registrations, 4, 10).v, '100000000000000001', 'Discord ID too');
+  assert.equal(books.rnr.link(TABS.registrations, 4, 5), 'https://www.faceit.com/en/players/p1');
+  assert.deepEqual([bg(books, TABS.registrations, 13, 2), bg(books, TABS.registrations, 12, 1)], [LOOK.head, LOOK.divider], 'the new block and its divider look like the first');
+  assert.deepEqual(regs.slice(1, 3).map((row) => row[22]), ['Dec 5, 2026, 12:00 PM ET · #1 Alpha · Applied · by alphacap', 'Dec 6, 2026, 12:00 PM ET · #2 Bravo · Applied · by bravocap'], 'REGISTRATION LOG');
+
+  // Alpha is accepted, then Bravo declined: Alpha's own block is updated; Bravo drops off the public tab.
+  const accepted = { ...alpha, status: 'accepted', acceptedAt: '2026-12-08T15:00:00.000Z', statusChangedAt: '2026-12-08T15:00:00.000Z', statusChangedByName: 'staffer' };
+  assert.equal(sync(accepted, [accepted, bravo], 'accept').row, 2, 'found again by its Registration #');
+  const declined = { ...bravo, status: 'declined', declineReason: 'Full', statusChangedAt: '2026-12-08T16:00:00.000Z', statusChangedByName: 'staffer' };
+  const last = sync(declined, [accepted, declined], 'decline');
+  assert.deepEqual([last.row, last.logged], [14, true]);
+  regs = books.rnr.text(TABS.registrations);
+  assert.deepEqual([regs[1][10], regs[1][12], regs[13][10], regs[13][16]], ['Accepted', 'Dec 8, 2026, 10:00 AM ET', 'Declined', 'Full']);
+  assert.equal(regs[4][22], 'Dec 8, 2026, 11:00 AM ET · #2 Bravo · Declined: Full · by staffer');
+  const pub = books.rnr.text(TABS.public);
+  assert.deepEqual([pub[1][1], pub[1][2], pub[1][7], pub[1][8]], ['Alpha', 'p1', 'Accepted', 'Dec 5, 2026, 12:00 PM ET']);
+  assert.equal(pub.length, 11, 'Bravo\'s block is gone');
+  assert.ok(!JSON.stringify(pub).includes('76561198000000001') && !JSON.stringify(pub).includes('cap@example.com'));
+});
+
+test('sheet script: a paid team goes on the season\'s roster tab, made from Roster Tracking if missing', () => {
+  const { books, call } = seasonScript();
+  const team = rosterTeamFromRegistration({ ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'alphacap', registrantId: 'c1', registrantName: 'alphacap' }) });
+  const added = call('addRosterTeam', { sheetName: TABS.roster, team });
+  assert.deepEqual([added.ok, added.existing, added.headerRow], [true, false, 2], 'into the empty first block');
+  const roster = books.rnr.text(TABS.roster);
+  assert.deepEqual([roster[1][1], roster[1][2], roster[3][1]], ['Alpha', 'alphacap', 'p1']);
+  assert.equal(roster[0][10], 'ROSTER CHANGE HISTORY', 'ready for roster changes');
+  assert.equal(call('addRosterTeam', { sheetName: TABS.roster, team }).existing, true);
+});
+
+test('sheet script: a tab staff emptied completely starts again at the top', () => {
+  const { books, call, setup } = seasonScript();
+  setup();
+  for (const name of [TABS.registrations, TABS.public]) {
+    const tab = books.rnr.getSheetByName(name);
+    tab.getRange(1, 1, tab.getMaxRows(), tab.getMaxColumns()).clear();
+  }
+  const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 1, status: 'waitlist' };
+  const block = registrationBlock(registration);
+  const result = call('syncRegistration', { sheetName: TABS.registrations, key: block.key, keyColumn: block.keyColumn, rows: block.rows, publicSheetName: TABS.public, publicBlocks: publicRegistrationBlocks([registration]) });
+  assert.deepEqual([result.ok, result.row, result.publicError], [true, 2, undefined]);
+  assert.deepEqual([books.rnr.text(TABS.registrations)[1][1], books.rnr.text(TABS.public)[1][1]], ['Alpha', 'Alpha']);
+});
+
+test('sheet script: without access to Roster Tracking the season tabs are made plain', () => {
+  const { books, setup } = seasonScript({ template: false });
+  assert.equal(setup().created.length, 3);
+  assert.deepEqual(books.rnr.text(TABS.registrations)[0].slice(0, 11), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo', 'Registration #', 'Status']);
+  assert.equal(books.rnr.text(TABS.registrations)[0][22], 'REGISTRATION LOG');
+  assert.equal(books.rnr.text(TABS.roster)[1][0], 'Team Info');
+});

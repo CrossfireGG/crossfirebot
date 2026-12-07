@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Registration simulator</title>
+<style>
+  :root { --bg:#313338; --side:#2b2d31; --card:#2b2d31; --text:#dbdee1; --muted:#949ba4; --line:#3f4147; --blurple:#5865f2; --grey:#4e5058; --green:#248046; --red:#da373c; --input:#1e1f22; --link:#00a8fc; --ping:#f0b232; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 "gg sans","Segoe UI",system-ui,sans-serif; display:flex; min-height:100vh; }
+  aside { width:350px; flex:none; background:var(--side); padding:16px; border-right:1px solid var(--line); overflow:auto; max-height:100vh; position:sticky; top:0; }
+  main { flex:1; padding:18px 24px 80px; min-width:0; }
+  h1 { font-size:16px; margin:0 0 4px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:18px 0 8px; }
+  p.note, .note { color:var(--muted); font-size:13px; margin:0 0 8px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 3px; }
+  input[type=text], input[type=number], input[type=email], select, textarea { width:100%; background:var(--input); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:7px 8px; font:inherit; }
+  textarea { min-height:70px; resize:vertical; }
+  button { font:inherit; font-weight:500; color:#fff; border:0; border-radius:4px; padding:7px 12px; cursor:pointer; background:var(--grey); }
+  button.primary, button.s1 { background:var(--blurple); } button.danger, button.s4 { background:var(--red); } button.success, button.s3 { background:var(--green); } button.s2 { background:var(--grey); } button.s5 { background:var(--grey); }
+  button:hover { filter:brightness(1.12); } button:disabled { opacity:.45; cursor:default; filter:none; }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:6px; } .trio { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
+  .check { display:flex; align-items:center; gap:8px; margin:8px 0; font-size:14px; color:var(--text); }
+  .check input { margin:0; }
+  .guide { background:var(--input); border:1px solid var(--line); border-radius:4px; padding:8px 10px; font-size:13px; margin:10px 0; }
+  .guide summary { cursor:pointer; font-weight:600; }
+  .guide ol { margin:6px 0 0; padding-left:18px; } .guide li { margin:4px 0; }
+  .stage { background:var(--input); border:1px solid var(--line); border-radius:4px; padding:8px 10px; font-size:13px; margin-bottom:8px; }
+  .stage b { color:#fff; }
+  .fteam { background:var(--input); border:1px solid var(--line); border-radius:4px; padding:8px 10px; font-size:13px; margin-bottom:6px; }
+  .fteam .copy { float:right; padding:2px 8px; font-size:12px; }
+  .fteam code { font-size:12px; }
+  .tabs { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:14px; border-bottom:1px solid var(--line); padding-bottom:10px; }
+  .tabs button { background:none; color:var(--muted); } .tabs button.on { background:#404249; color:#fff; }
+  .tabs .count { font-size:11px; background:var(--input); border-radius:8px; padding:0 6px; margin-left:6px; color:var(--muted); }
+  .tabs .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--ping); margin-left:6px; vertical-align:middle; }
+  .msg { display:flex; gap:14px; max-width:860px; margin-bottom:16px; padding:4px 6px; border-radius:6px; }
+  .msg.fresh { box-shadow:inset 3px 0 0 var(--ping); }
+  .msg.eph { background:#2c3049; }
+  .avatar { width:40px; height:40px; border-radius:50%; background:#ff5500; flex:none; display:grid; place-items:center; font-weight:700; color:#fff; font-size:13px; }
+  .who { font-weight:600; } .tag { background:var(--blurple); color:#fff; font-size:10px; border-radius:3px; padding:1px 5px; margin-left:6px; vertical-align:middle; }
+  .meta { color:var(--muted); font-size:12px; margin-left:8px; }
+  .pinged { color:var(--ping); font-size:12px; margin-left:8px; }
+  .cause { color:var(--muted); font-size:12px; margin:1px 0 3px; }
+  .replyto { color:var(--muted); font-size:12px; margin-bottom:3px; }
+  .thinking { color:var(--muted); font-style:italic; }
+  .sub { font-size:12px; color:var(--muted); }
+  .body { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .body code, .note code { background:var(--input); border-radius:3px; padding:0 4px; font-size:13px; }
+  a { color:var(--link); text-decoration:none; } a:hover { text-decoration:underline; }
+  .embed { margin-top:6px; background:var(--card); border-left:4px solid var(--blurple); border-radius:4px; padding:12px 16px; max-width:620px; overflow:hidden; }
+  .embed .thumb { float:right; width:80px; height:80px; object-fit:contain; margin:0 0 8px 12px; border-radius:4px; background:#1e1f22; }
+  .embed .title { font-weight:700; font-size:16px; margin-bottom:6px; }
+  .embed .footer { margin-top:10px; font-size:12px; color:var(--muted); clear:both; }
+  .fields { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px 16px; margin-top:8px; }
+  .field { grid-column:1 / -1; } .field.inline { grid-column:auto; } .field .name { font-weight:700; font-size:14px; } .field .value { white-space:pre-wrap; font-size:14px; overflow-wrap:anywhere; }
+  .mention { background:#3c4270; color:#c9cdfb; border-radius:3px; padding:0 2px; font-weight:500; }
+  .time { background:#3a3c42; border-radius:3px; padding:0 3px; }
+  .rowb { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .rowb select { max-width:420px; }
+  .ephfoot { color:var(--muted); font-size:12px; margin-top:8px; }
+  .ephfoot a { cursor:pointer; }
+  .bad { max-width:860px; background:#3a2a2c; border-left:4px solid #f23f43; border-radius:4px; padding:10px 14px; margin-bottom:12px; white-space:pre-wrap; }
+  .warn { max-width:860px; background:#3a352a; border-left:4px solid var(--ping); border-radius:4px; padding:10px 14px; margin-bottom:12px; white-space:pre-wrap; font-size:13px; }
+  .empty { color:var(--muted); }
+  .dm { max-width:860px; background:var(--card); border-radius:6px; padding:10px 14px; margin-bottom:10px; }
+  .dm.fresh { box-shadow:inset 3px 0 0 var(--ping); }
+  .dm .to { font-size:13px; color:var(--muted); margin-bottom:4px; }
+  .dm.failed { background:#3a2a2c; }
+  .log h3 { font-size:13px; text-transform:uppercase; color:var(--muted); margin:18px 0 6px; }
+  .log div.line { padding:4px 0; border-bottom:1px solid var(--line); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .log .t { color:var(--muted); font-size:12px; margin-right:8px; }
+  .sheetwrap { overflow:auto; max-height:calc(100vh - 170px); border:1px solid var(--line); background:#fff; }
+  table.sheet { border-collapse:separate; border-spacing:0; font:12px Arial, sans-serif; color:#000; }
+  table.sheet th { position:sticky; top:0; height:22px; background:#f8f9fa; color:#5f6368; font-weight:normal; border-right:1px solid #c0c0c0; border-bottom:1px solid #c0c0c0; padding:2px 6px; z-index:3; }
+  table.sheet th.rn, table.sheet td.rn { position:sticky; left:0; background:#f8f9fa; color:#5f6368; text-align:center; border-right:1px solid #c0c0c0; z-index:2; }
+  table.sheet th.rn { z-index:4; }
+  table.sheet td { border-right:1px solid #e2e2e2; border-bottom:1px solid #e2e2e2; padding:2px 6px; white-space:nowrap; max-width:240px; overflow:hidden; text-overflow:ellipsis; background:#fff; }
+  table.sheet tr.frozen td { position:sticky; top:23px; z-index:1; border-bottom:2px solid #bdbdbd; }
+  table.sheet td.num { text-align:right; }
+  table.sheet td.rounded { color:#d93025; font-weight:bold; }
+  table.sheet td.changed { box-shadow:inset 0 0 0 2px #f9ab00; }
+  table.sheet td a { color:#1155cc; text-decoration:underline; }
+  .files { display:flex; flex-wrap:wrap; gap:12px; }
+  .file { background:var(--card); border-radius:6px; padding:10px; width:200px; font-size:13px; }
+  .file.fresh { box-shadow:inset 0 0 0 2px var(--ping); }
+  .file img { width:100%; height:150px; object-fit:contain; background:#1e1f22; border-radius:4px; margin-bottom:6px; }
+  #modalRoot .back { position:fixed; inset:0; background:rgba(0,0,0,.7); display:grid; place-items:center; z-index:50; padding:20px; }
+  .modal { background:var(--bg); border-radius:8px; width:480px; max-width:100%; max-height:calc(100vh - 40px); overflow:auto; box-shadow:0 8px 30px rgba(0,0,0,.5); }
+  .modal .mh { padding:16px 16px 4px; font-size:20px; font-weight:700; color:#fff; }
+  .modal .mfrom { padding:0 16px 8px; color:var(--muted); font-size:12px; }
+  .modal .mb { padding:4px 16px 12px; }
+  .modal .q { margin:12px 0; }
+  .modal .ql { font-size:14px; font-weight:600; color:var(--text); margin:0 0 2px; }
+  .modal .ql .req { color:#f23f43; margin-left:3px; }
+  .modal .qd { font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .modal .qe { color:#fa777c; font-size:12px; margin-top:4px; }
+  .modal .box { display:flex; gap:8px; align-items:flex-start; padding:6px 0; font-size:14px; }
+  .modal .box small { display:block; color:var(--muted); }
+  .modal .preview { display:flex; gap:10px; align-items:center; margin-top:6px; font-size:12px; color:var(--muted); }
+  .modal .preview img { width:56px; height:56px; object-fit:contain; background:#1e1f22; border-radius:4px; }
+  .modal .samplebad { margin-top:6px; font-size:12px; color:var(--muted); }
+  .modal .samplebad button { font-size:12px; padding:2px 8px; }
+  .modal .mf { background:var(--side); padding:12px 16px; display:flex; gap:8px; justify-content:flex-end; align-items:center; border-radius:0 0 8px 8px; }
+  .modal .mf .sample { margin-right:auto; background:none; border:1px dashed var(--muted); color:var(--muted); font-size:13px; }
+  @media (max-width: 900px) { body { flex-direction:column; } aside { width:auto; max-height:none; position:static; border-right:0; border-bottom:1px solid var(--line); } main { padding:16px; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Registration simulator</h1>
+  <p class="note">Runs the bot's real registration code and the real sheet script against a pretend Discord, FACEIT, spreadsheet and Drive. Nothing is posted anywhere. Restart it (<code>node tools/registration-sim.js</code>) after changing the code.</p>
+  <details class="guide" open>
+    <summary>How to test</summary>
+    <ol>
+      <li>You're <b>Alex</b>, a team captain. The registration message is already in #register, like in Discord. Press <b>Register Your Team</b> and the team form pops up. Every form has a <b>Fill with sample answers</b> button.</li>
+      <li>Then add the players from the menu. Each one's IGN, nationality and SteamID64 come from FACEIT and show on the form; change them with <b>Check or fix a player's…</b>. A player with no HLTV gets their date of birth in the HLTV box instead. Press <b>Review &amp; submit</b> once the 5 starters are in.</li>
+      <li>Switch <b>Click as</b> to <b>Morgan (staff)</b>. In #registrations-review press <b>Accept</b>, then <b>Mark paid</b>. Watch the <b>DMs</b>, the sheet tabs and <b>Drive</b>.</li>
+      <li>Try <b>Blake</b> too, and the <b>Things that go wrong</b> switches.</li>
+    </ol>
+  </details>
+
+  <h2>Click as</h2>
+  <select id="as"></select>
+  <p class="note" id="asNote" style="margin-top:6px"></p>
+
+  <details class="guide" id="staffCommand">
+  <summary>Staff only: /cf registration</summary>
+  <p class="note">Captains never use a command. Staff run this once a season to post the registration message (done for you above), and later to change it, close sign-ups or list them. Click as Morgan to use it.</p>
+  <div class="pair">
+    <div><label>action</label><select id="cfAction"><option value="open">open</option><option value="close">close</option><option value="status">status</option></select></div>
+    <div><label>run it in</label><select id="cfChannel"></select></div>
+  </div>
+  <div id="openFields">
+    <label>season</label><input type="text" id="o_season">
+    <label>fee</label><input type="text" id="o_fee">
+    <label>payment_link</label><input type="text" id="o_payment_link">
+    <div class="pair">
+      <div><label>opens</label><input type="text" id="o_opens" placeholder="e.g. 1/5 7pm"></div>
+      <div><label>closes</label><input type="text" id="o_closes"></div>
+    </div>
+    <label>cap</label><input type="number" id="o_cap" min="0">
+    <label>review_channel</label><select id="o_review_channel"></select>
+    <label>rules</label><input type="text" id="o_rules">
+    <label>vrs_standings</label><input type="text" id="o_vrs_standings">
+    <p class="note" style="margin-top:6px">Empty boxes are left out, like options you don't add in Discord. Type <code>none</code> to clear one.</p>
+  </div>
+  <button class="primary" id="cfRun" style="width:100%;margin-top:6px">Run /cf registration</button>
+  </details>
+
+  <h2>Time</h2>
+  <div class="stage" id="clock"></div>
+  <div class="trio"><button data-skip="3600000">+1 hour</button><button data-skip="86400000">+1 day</button><button data-skip="604800000">+1 week</button></div>
+
+  <h2>Pretend FACEIT</h2>
+  <div id="faceit"></div>
+
+  <h2>Things that go wrong</h2>
+  <label>Google Sheet</label>
+  <select id="sheetMode">
+    <option value="ok">Connected, script updated</option>
+    <option value="outdated">Connected, script not redeployed yet</option>
+    <option value="off">Not connected (no SCHEDULE_SHEET_WEBHOOK_URL)</option>
+  </select>
+  <label class="check"><input type="checkbox" id="driveDenied"> Drive permission not approved</label>
+  <label class="check"><input type="checkbox" id="faceitDown"> FACEIT is down</label>
+  <label class="check"><input type="checkbox" id="roleTooLow"> Bot's role is below Team Captain</label>
+  <div id="dmToggles"></div>
+
+  <h2>Start over</h2>
+  <button class="danger" id="reset" style="width:100%">Wipe everything and start over</button>
+</aside>
+<main>
+  <div class="tabs" id="tabs"></div>
+  <div id="notice"></div>
+  <div id="view"></div>
+</main>
+<div id="modalRoot"></div>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var state = null;
+var tab = 'register';
+var notice = null;
+var lastKey = '';
+var busy = false;
+var modalToken = null;
+var modalFiles = {};
+var formFilled = false;
+
+function esc(text) { var d = document.createElement('div'); d.textContent = text == null ? '' : String(text); return d.innerHTML; }
+function me() { return (state && state.people.find(function (p) { return p.id === $('as').value; })) || (state && state.people[0]); }
+function channelByKey(key) { return state.channels.find(function (c) { return c.key === key; }); }
+
+// Drive links and thumbnails point at the simulator's own copy of the file.
+function fixUrl(url) {
+  var m = /drive\.google\.com\/(?:thumbnail\?id=|file\/d\/)(simlogo[\w-]+)/.exec(String(url || ''));
+  return m ? '/drive/' + m[1] : url;
+}
+
+function timeText(ms, style) {
+  if (style === 'R') {
+    var diff = Math.round((ms - (state ? state.clock : Date.now())) / 1000);
+    var abs = Math.abs(diff);
+    var text = abs < 60 ? abs + ' seconds' : abs < 3600 ? Math.round(abs / 60) + ' minutes' : abs < 86400 ? Math.round(abs / 3600) + ' hours' : Math.round(abs / 86400) + ' days';
+    return diff >= 0 ? 'in ' + text : text + ' ago';
+  }
+  var d = new Date(ms);
+  if (style === 't') return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  if (style === 'd' || style === 'D') return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return d.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// Discord formatting: code, bold, italics, links, mentions, timestamps.
+function md(text) {
+  var html = esc(text);
+  html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  html = html.replace(/^-# (.*)$/gm, '<span class="sub">$1</span>');
+  html = html.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, function (all, label, url) { return '<a href="' + fixUrl(url) + '" target="_blank" rel="noopener">' + label + '</a>'; });
+  html = html.replace(/(^|\s)(https?:\/\/[^\s<]+)/g, function (all, lead, url) { return lead + '<a href="' + fixUrl(url) + '" target="_blank" rel="noopener">' + url + '</a>'; });
+  html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<b>$1</b>');
+  html = html.replace(/~~([\s\S]+?)~~/g, '<s>$1</s>');
+  html = html.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,]|$)/gm, '$1<i>$2</i>');
+  html = html.replace(/&lt;@&amp;(\d+)&gt;/g, function (all, id) { return '<span class="mention">@' + esc(state.names.roles[id] || 'role') + '</span>'; });
+  html = html.replace(/&lt;@!?(\d+)&gt;/g, function (all, id) { return '<span class="mention">@' + esc(state.names.users[id] || 'unknown-user') + '</span>'; });
+  html = html.replace(/&lt;#(\d+)&gt;/g, function (all, id) { return '<span class="mention">#' + esc(state.names.channels[id] || 'unknown-channel') + '</span>'; });
+  html = html.replace(/&lt;t:(\d+)(?::([A-Za-z]))?&gt;/g, function (all, seconds, style) {
+    var ms = Number(seconds) * 1000;
+    return '<span class="time">' + esc(timeText(ms, style || 'f')) + '</span>';
+  });
+  return html.replace(/\\([\\*_~`|>])/g, '$1');
+}
+
+function pingName(key) {
+  var parts = key.split(':');
+  return '@' + (parts[0] === 'role' ? state.names.roles[parts[1]] : state.names.users[parts[1]]);
+}
+
+// One message with working buttons and menus. ephemeral: an "only you can see this" reply.
+function messageEl(m, ephemeral) {
+  var wrap = document.createElement('div');
+  wrap.className = 'msg' + (ephemeral ? ' eph' : '') + (m.seq === state.seq ? ' fresh' : '');
+  var html = '<div class="avatar">CF</div><div style="min-width:0;flex:1"><span class="who">CROSSFIRE Bot</span><span class="tag">APP</span>'
+    + '<span class="meta">' + esc(timeText(m.at, 't')) + '</span>'
+    + (m.pinged && m.pinged.length ? '<span class="pinged">🔔 pinged ' + esc(m.pinged.map(pingName).join(', ')) + '</span>' : '')
+    + (m.edits ? '<span class="meta">(edited)</span>' : '');
+  if (m.label) html += '<div class="cause">↳ ' + esc(m.label) + (m.edits ? ' (and edited since)' : '') + '</div>';
+  if (m.replyTo) html += '<div class="replyto">↪ a reply to a message above</div>';
+  if (m.thinking) html += '<div class="thinking">CROSSFIRE Bot is thinking…</div>';
+  if (m.content) html += '<div class="body">' + md(m.content) + '</div>';
+  m.embeds.forEach(function (e) {
+    var color = '#' + ('000000' + Number(e.color == null ? 0x5865f2 : e.color).toString(16)).slice(-6);
+    html += '<div class="embed" style="border-left-color:' + color + '">'
+      + (e.thumbnail ? '<img class="thumb" src="' + esc(fixUrl(e.thumbnail)) + '" alt="">' : '')
+      + (e.title ? '<div class="title">' + md(e.title) + '</div>' : '')
+      + '<div class="body">' + md(e.description) + '</div>'
+      // Like Discord: inline fields sit up to three to a row, the others take a whole row.
+      + (e.fields.length ? '<div class="fields">' + e.fields.map(function (f) { return '<div class="field' + (f.inline ? ' inline' : '') + '"><div class="name">' + md(f.name) + '</div><div class="value">' + md(f.value) + '</div></div>'; }).join('') + '</div>' : '')
+      + (e.footer ? '<div class="footer">' + esc(e.footer) + '</div>' : '') + '</div>';
+  });
+  html += '<div class="rows"></div>';
+  if (ephemeral) html += '<div class="ephfoot">👁 Only you can see this · <a data-dismiss>Dismiss message</a></div>';
+  html += '</div>';
+  wrap.innerHTML = html;
+  var ref = { kind: ephemeral ? 'ephemeral' : 'channel', id: m.id };
+  var rows = wrap.querySelector('.rows');
+  m.rows.forEach(function (row) {
+    var line = document.createElement('div');
+    line.className = 'rowb';
+    row.forEach(function (c) {
+      if (c.kind === 'select') {
+        var s = document.createElement('select');
+        s.disabled = c.disabled;
+        s.innerHTML = '<option value="" selected disabled>' + esc(c.placeholder || 'Make a selection') + '</option>'
+          + c.options.map(function (o) { return '<option value="' + esc(o.value) + '">' + esc(o.label + (o.description ? ' — ' + o.description : '')) + '</option>'; }).join('');
+        s.onchange = function () {
+          var picked = c.options.find(function (o) { return o.value === s.value; });
+          act({ action: 'click', as: me().id, ref: ref, customId: c.customId, values: [s.value], label: picked ? picked.label : s.value });
+        };
+        line.appendChild(s);
+        return;
+      }
+      var b = document.createElement('button');
+      b.className = 's' + (c.style || 2);
+      b.textContent = (c.emoji ? c.emoji + ' ' : '') + (c.label || '') + (c.url ? ' ↗' : '');
+      b.disabled = c.disabled;
+      b.onclick = function () {
+        if (c.url) { window.open(c.url, '_blank'); return; }
+        act({ action: 'click', as: me().id, ref: ref, customId: c.customId, label: c.label || c.emoji });
+      };
+      line.appendChild(b);
+    });
+    rows.appendChild(line);
+  });
+  var dismiss = wrap.querySelector('[data-dismiss]');
+  if (dismiss) dismiss.onclick = function () { act({ action: 'dismiss', as: me().id, id: m.id }); };
+  return wrap;
+}
+
+function api(body) {
+  return fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .then(function (response) { return response.json(); })
+    .then(function (data) {
+      var first = !state;
+      state = data;
+      if (body && body.action) notice = data.error || null;
+      if (first) setUp();
+      render();
+      return data;
+    });
+}
+
+function act(body) {
+  busy = true;
+  document.body.style.cursor = 'progress';
+  document.querySelectorAll('button, select').forEach(function (el) { el.dataset.wasDisabled = el.disabled ? '1' : ''; el.disabled = true; });
+  return api(body).catch(function (error) { notice = 'The simulator stopped answering (' + error.message + '). Is it still running?'; render(); })
+    .finally(function () {
+      busy = false;
+      document.body.style.cursor = '';
+      document.querySelectorAll('button, select').forEach(function (el) { if (el.dataset.wasDisabled !== undefined) { el.disabled = el.dataset.wasDisabled === '1'; delete el.dataset.wasDisabled; } });
+      lastKey = '';
+      render();
+    });
+}
+
+// ---------- the sidebar ----------
+
+function setUp() {
+  $('as').innerHTML = state.people.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name + ' · ' + p.note) + '</option>'; }).join('');
+  $('cfChannel').innerHTML = state.channels.map(function (c) { return '<option value="' + esc(c.key) + '">#' + esc(c.name) + '</option>'; }).join('');
+  $('o_review_channel').innerHTML = '<option value="">(leave out)</option>' + state.channels.map(function (c) { return '<option value="' + esc(c.id) + '">#' + esc(c.name) + '</option>'; }).join('');
+  fillCommand();
+  // You start as a captain; staff are a switch away.
+  $('as').value = (state.people.find(function (p) { return p.key === 'alex'; }) || state.people[0]).id;
+  // A link can pick who you are and the tab: #as=alex&tab=review (or tab=dms, drive, log, sheet:<tab name>).
+  var hash = new URLSearchParams(location.hash.slice(1));
+  var who = state.people.find(function (p) { return p.key === hash.get('as'); });
+  if (who) $('as').value = who.id;
+  if (hash.get('tab')) {
+    var wanted = hash.get('tab');
+    var named = state.channels.find(function (c) { return c.name === wanted || c.key === wanted; });
+    tab = named ? named.key : wanted;
+  }
+  $('faceit').innerHTML = state.faceit.teams.map(function (t) {
+    return '<div class="fteam"><button class="copy" data-copy="' + esc(t.url) + '">Copy link</button><b>' + esc(t.name) + '</b><br><code>' + esc(t.url.replace('https://www.', '')) + '</code><br>'
+      + t.roster.map(function (n, i) { return esc(n) + (t.onFaceit.indexOf(n) < 0 ? '*' : ''); }).join(', ') + '</div>';
+  }).join('') + '<p class="note">Player links: <code>faceit.com/en/players/&lt;name&gt;</code>. * not on the FACEIT team.<br>' + state.faceit.notes.map(esc).join('<br>') + '</p>';
+  document.querySelectorAll('[data-copy]').forEach(function (b) {
+    b.onclick = function () { navigator.clipboard.writeText(b.dataset.copy).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy link'; }, 1200); }); };
+  });
+  $('dmToggles').innerHTML = state.people.map(function (p) { return '<label class="check"><input type="checkbox" data-dm="' + esc(p.id) + '"> ' + esc(p.name) + "'s DMs are closed</label>"; }).join('');
+  document.querySelectorAll('[data-dm]').forEach(function (box) {
+    box.onchange = function () { var change = {}; change[box.dataset.dm] = box.checked; act({ action: 'trouble', dmsClosed: change }); };
+  });
+  syncForm();
+}
+
+// The same answers the simulator used to set up the season.
+function fillCommand() {
+  var d = state.seasonDefaults;
+  ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings'].forEach(function (name) { $('o_' + name).value = d[name] == null ? '' : d[name]; });
+}
+
+function syncForm() {
+  $('openFields').style.display = $('cfAction').value === 'open' ? '' : 'none';
+}
+
+function sidebar() {
+  var person = me();
+  $('asNote').innerHTML = esc(person.note) + (person.roles.length ? ' · 🎭 ' + esc(person.roles.join(', ')) : '') + (person.staff ? '' : '<br>Can\'t use /cf (players don\'t see it in Discord).');
+  var r = state.registration;
+  var when = new Date(state.clock).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  var opens = r.opensAt ? Date.parse(r.opensAt) : NaN;
+  var waiting = r.open && opens > state.clock;
+  var opensText = waiting ? ' · opens ' + new Date(opens).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET (' + timeText(opens, 'R') + ')' : '';
+  $('clock').innerHTML = 'Bot clock: <b>' + esc(when) + ' ET</b><br>Registration: <b>' + esc(r.season ? r.season + (waiting ? ' · not open yet' : r.open ? ' · open' : ' · closed') + opensText + (r.closesOn ? ' · closes end of ' + r.closesOn : '') : 'never opened') + '</b>';
+  $('sheetMode').value = state.trouble.sheetMode;
+  $('driveDenied').checked = state.trouble.driveDenied;
+  $('faceitDown').checked = state.trouble.faceitDown;
+  $('roleTooLow').checked = state.trouble.roleTooLow;
+  document.querySelectorAll('[data-dm]').forEach(function (box) { box.checked = Boolean(state.trouble.dmsClosed[box.dataset.dm]); });
+}
+
+// ---------- the forms (modals) ----------
+
+// A sample logo: a circle with the team's initials. kind 'white' (a white background) and 'small'
+// (500 × 500) are what the bot refuses; the right one is 1000 × 1000 with a see-through background.
+function sampleLogo(name, kind) {
+  var size = kind === 'small' ? 500 : 1000;
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  var g = canvas.getContext('2d');
+  if (kind === 'white') { g.fillStyle = '#fff'; g.fillRect(0, 0, size, size); }
+  var hue = String(name).split('').reduce(function (h, ch) { return (h * 31 + ch.charCodeAt(0)) % 360; }, 7);
+  g.fillStyle = 'hsl(' + hue + ',65%,45%)';
+  g.beginPath(); g.arc(size / 2, size / 2, size * 0.47, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff'; g.font = 'bold ' + Math.round(size * 0.4) + 'px "Segoe UI", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(name).split(/\s+/).map(function (w) { return w[0] || ''; }).join('').slice(0, 2).toUpperCase(), size / 2, size * 0.54);
+  var url = canvas.toDataURL('image/png');
+  var base64 = url.split(',')[1];
+  var suffix = kind === 'white' ? '-logo-white-background.png' : kind === 'small' ? '-logo-500.png' : '-logo.png';
+  return { name: String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-') + suffix, type: 'image/png', size: atob(base64).length, base64: base64, preview: url };
+}
+
+function setFile(id, file) {
+  modalFiles[id] = file;
+  var box = document.querySelector('[data-preview="' + id + '"]');
+  if (box) box.innerHTML = file ? (/^image\//.test(file.type) ? '<img src="' + file.preview + '" alt="">' : '') + esc(file.name + ' · ' + Math.round(file.size / 1024) + ' KB · ' + (file.type || 'unknown type')) : '';
+}
+
+function renderModal() {
+  var root = $('modalRoot');
+  var modal = state.modals[me().id];
+  if (!modal) { root.innerHTML = ''; modalToken = null; return; }
+  if (modalToken === modal.token) return; // already open: keep what was typed
+  modalToken = modal.token;
+  modalFiles = {};
+  var json = modal.json;
+  var html = '<div class="back"><div class="modal"><div class="mh">' + esc(json.title) + '</div><div class="mfrom">A form from CROSSFIRE Bot · ' + esc(modal.label) + '</div><div class="mb">';
+  json.components.forEach(function (part) {
+    var c = part.component || {};
+    var required = c.required !== false;
+    html += '<div class="q" data-q="' + esc(c.custom_id) + '"><div class="ql">' + esc(part.label) + (required && c.type !== 22 ? '<span class="req">*</span>' : '') + '</div>'
+      + (part.description ? '<div class="qd">' + esc(part.description) + '</div>' : '');
+    var id = 'f_' + c.custom_id;
+    if (c.type === 4) {
+      var attrs = ' id="' + esc(id) + '" maxlength="' + (c.max_length || 4000) + '" placeholder="' + esc(c.placeholder || '') + '"';
+      html += c.style === 2 ? '<textarea' + attrs + '>' + esc(c.value || '') + '</textarea>' : '<input type="text"' + attrs + ' value="' + esc(c.value || '') + '">';
+    } else if (c.type === 5) {
+      var picked = (c.default_values || []).map(function (v) { return v.id; });
+      html += '<select id="' + esc(id) + '"><option value="">' + (required ? 'Pick someone…' : '(nobody)') + '</option>'
+        + state.members.map(function (u) { return '<option value="' + esc(u.id) + '"' + (picked.indexOf(u.id) >= 0 ? ' selected' : '') + '>' + esc(u.name + ' (@' + u.username + ')' + (u.bot ? ' · BOT' : '')) + '</option>'; }).join('') + '</select>';
+    } else if (c.type === 19) {
+      html += '<input type="file" id="' + esc(id) + '"> <button type="button" data-samplelogo="' + esc(c.custom_id) + '">Use a sample logo</button>'
+        + '<div class="samplebad">Or try one the bot refuses: <button type="button" data-samplelogo="' + esc(c.custom_id) + '" data-kind="white">White background</button> <button type="button" data-samplelogo="' + esc(c.custom_id) + '" data-kind="small">500 × 500</button></div>'
+        + '<div class="preview" data-preview="' + esc(c.custom_id) + '"></div>';
+    } else if (c.type === 22) {
+      html += (c.options || []).map(function (o) { return '<label class="box"><input type="checkbox" name="' + esc(id) + '" value="' + esc(o.value) + '"><span>' + esc(o.label) + (o.description ? '<small>' + esc(o.description) + '</small>' : '') + '</span></label>'; }).join('');
+    } else if (c.type === 3) {
+      html += '<select id="' + esc(id) + '"><option value=""></option>' + (c.options || []).map(function (o) { return '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>'; }).join('') + '</select>';
+    } else {
+      html += '<div class="qe">The simulator can\'t show this kind of question (type ' + c.type + ').</div>';
+    }
+    html += '<div class="qe" data-err="' + esc(c.custom_id) + '"></div></div>';
+  });
+  html += '</div><div class="mf"><button class="sample" type="button" id="m_sample">Fill with sample answers (simulator only)</button><button type="button" id="m_cancel">Cancel</button><button class="primary" type="button" id="m_submit">Submit</button></div></div></div>';
+  root.innerHTML = html;
+  json.components.forEach(function (part) {
+    var c = part.component || {};
+    if (c.type !== 19) return;
+    $('f_' + c.custom_id).onchange = function (event) {
+      var file = event.target.files[0];
+      if (!file) { setFile(c.custom_id, null); return; }
+      var reader = new FileReader();
+      reader.onload = function () { var url = String(reader.result); setFile(c.custom_id, { name: file.name, type: file.type, size: file.size, base64: url.split(',')[1] || '', preview: url }); };
+      reader.readAsDataURL(file);
+    };
+  });
+  root.querySelectorAll('[data-samplelogo]').forEach(function (b) {
+    b.onclick = function () { setFile(b.dataset.samplelogo, sampleLogo(($('f_teamName') && $('f_teamName').value) || state.samples[me().id].team.name, b.dataset.kind)); };
+  });
+  $('m_cancel').onclick = function () { act({ action: 'closeModal', as: me().id }); };
+  $('m_sample').onclick = function () { fillSample(json); };
+  $('m_submit').onclick = function () { submitModal(json, modal.token); };
+}
+
+function fillSample(json) {
+  var s = state.samples[me().id];
+  var set = function (id, value) { var el = $('f_' + id); if (el) el.value = value == null ? '' : value; };
+  var id = json.custom_id;
+  var m;
+  if (id === 'reg_team_new' || id === 'reg_team_submit') {
+    set('teamName', s.team.name); set('teamFaceit', s.team.faceitUrl); set('teamTwitter', s.team.twitter); set('vrs', s.team.vrs);
+    if ($('f_logo') && !modalFiles.logo) setFile('logo', sampleLogo(s.team.name));
+  } else if ((m = /^reg_player:(\d+)$/.exec(id))) {
+    var p = s.players[Number(m[1])] || s.players[0];
+    set('faceit', p.faceitUrl); set('discordUser', p.discordId); set('fullName', p.fullName); set('hltv', p.hltv || p.dob); set('twitter', p.twitter);
+  } else if ((m = /^reg_player2:(\d+)$/.exec(id))) {
+    var q = s.players[Number(m[1])] || s.players[0];
+    set('alias', q.nickname); set('nationality', q.nationality); set('steamId', q.steamId);
+  } else if (id === 'reg_final') {
+    set('contactEmail', s.email); set('paypalEmail', 'payouts.' + s.email); set('captain', '');
+    document.querySelectorAll('input[name="f_agree"]').forEach(function (box) { box.checked = true; });
+  } else if (/^reg_declined:/.test(id)) {
+    set('reason', 'Two of the players are already on another team this season.');
+  }
+}
+
+// What Discord checks before it sends a form; the simulator checks the same again.
+function submitModal(json, token) {
+  var values = {};
+  var ok = true;
+  json.components.forEach(function (part) {
+    var c = part.component || {};
+    var id = c.custom_id;
+    var required = c.required !== false;
+    var err = '';
+    if (c.type === 4) {
+      values[id] = $('f_' + id).value;
+      if (required && !values[id].trim()) err = 'This field is required.';
+      else if (values[id] && c.min_length && values[id].length < c.min_length) err = 'At least ' + c.min_length + ' characters.';
+    } else if (c.type === 5 || c.type === 3) {
+      values[id] = $('f_' + id).value ? [$('f_' + id).value] : [];
+      if (required && !values[id].length) err = 'This field is required.';
+    } else if (c.type === 19) {
+      values[id] = modalFiles[id] ? [{ name: modalFiles[id].name, type: modalFiles[id].type, size: modalFiles[id].size, base64: modalFiles[id].base64 }] : [];
+      if (required && !values[id].length) err = 'Upload a file.';
+    } else if (c.type === 22) {
+      values[id] = Array.prototype.slice.call(document.querySelectorAll('input[name="f_' + id + '"]:checked')).map(function (box) { return box.value; });
+      var min = c.min_values == null ? (required ? 1 : 0) : c.min_values;
+      if (values[id].length < min) err = min === 1 ? 'Tick a box.' : 'Tick ' + min + ' boxes.';
+    }
+    var box = document.querySelector('[data-err="' + id + '"]');
+    if (box) box.textContent = err;
+    if (err) ok = false;
+  });
+  if (!ok) return;
+  act({ action: 'submitModal', as: me().id, token: token, values: values });
+}
+
+// ---------- the main view ----------
+
+function letters(n) { var s = ''; while (n > 0) { var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; }
+
+function sheetEl(sheet) {
+  var wrap = document.createElement('div');
+  var changed = sheet.grid.some(function (row) { return row.some(function (cell) { return cell && cell.seq === state.seq; }); });
+  var intro = /Registrations \(Public\)$/.test(sheet.name)
+    ? 'The public list: every team on the waitlist, accepted or paid, in Roster Tracking blocks, with no Discord, SteamID64, full names, emails or dates of birth. Rewritten by the sheet script (<code>registrationSync</code>) after every change; a declined or withdrawn team drops off.'
+    : /Registrations$/.test(sheet.name)
+      ? 'Every sign-up, for staff: one Roster Tracking block per team (found again by its Registration #), the registration\'s own columns after I (Status, Applied, Accepted, Paid, emails, Discord IDs, dates of birth), and the <b>REGISTRATION LOG</b>: a timestamped line for each sign-up and status change. Written by <code>registrationSync</code>.'
+      : sheet.name === 'Roster Tracking'
+        ? 'Last season\'s roster tab. Each new season\'s tabs are copies of it (same look, same history box), emptied.'
+        : / Roster Tracking$/.test(sheet.name)
+          ? 'The season\'s roster tab, an empty copy of Roster Tracking. <b>Mark paid</b> adds the team here (<code>rosterAddTeam</code>): the first empty block, else a new block after the last, styled like the first block.'
+          : 'An empty tab.';
+  intro = '<b>' + esc(sheet.book) + ' › ' + esc(sheet.name) + '</b>. ' + intro;
+  wrap.innerHTML = '<p class="note">' + intro + (changed ? ' <b style="color:#f9ab00">Orange outline</b>: cells your last click changed.' : '') + ' <span style="color:#d93025">Red</span>: a number Sheets rounded.</p>';
+  if (!sheet.grid.length) { wrap.innerHTML += '<p class="empty">The tab is empty.</p>'; return wrap; }
+  var cols = sheet.grid[0].length;
+  var html = '<div class="sheetwrap"><table class="sheet"><thead><tr><th class="rn"></th>';
+  for (var c = 1; c <= cols; c += 1) html += '<th>' + letters(c) + '</th>';
+  html += '</tr></thead><tbody>';
+  sheet.grid.forEach(function (row, r) {
+    html += '<tr' + (r < sheet.frozen ? ' class="frozen"' : '') + '><td class="rn">' + (r + 1) + '</td>';
+    row.forEach(function (cell) {
+      if (!cell) { html += '<td></td>'; return; }
+      var css = [];
+      if (cell.style && cell.style.bg) css.push('background:' + cell.style.bg);
+      if (cell.style && cell.style.color) css.push('color:' + cell.style.color);
+      if ((cell.style && cell.style.bold) || r < sheet.frozen) css.push('font-weight:bold');
+      var cls = [cell.num ? 'num' : '', cell.rounded ? 'rounded' : '', cell.seq === state.seq ? 'changed' : ''].filter(Boolean).join(' ');
+      var text = cell.link ? '<a href="' + esc(fixUrl(cell.link)) + '" target="_blank" rel="noopener" title="' + esc(cell.link) + '">' + esc(cell.d || cell.link) + '</a>' : esc(cell.d);
+      html += '<td' + (cls ? ' class="' + cls + '"' : '') + (css.length ? ' style="' + css.join(';') + '"' : '') + ' title="' + esc(cell.rounded ? 'Sheets stored this as a number and rounded it: the cell needed the text format.' : (cell.link || cell.d)) + '">' + text + '</td>';
+    });
+    html += '</tr>';
+  });
+  wrap.insertAdjacentHTML('beforeend', html + '</tbody></table></div>');
+  return wrap;
+}
+
+function render() {
+  if (!state) return;
+  sidebar();
+  renderModal();
+  var person = me();
+  var key = JSON.stringify([state.seq, state.messages, state.ephemerals, state.dms, state.sheet, state.drive, state.problems, state.botLog, state.sheetCalls, notice, tab, person.id]);
+  if (key === lastKey) return;
+  lastKey = key;
+
+  var mine = function (e) { return e.userId === person.id; };
+  var tabs = state.channels.map(function (c) {
+    var list = state.messages.filter(function (m) { return m.channelId === c.id; }).concat(state.ephemerals.filter(function (e) { return mine(e) && e.channelId === c.id; }));
+    return { key: c.key, label: '# ' + c.name, count: list.length, fresh: list.some(function (m) { return m.seq === state.seq; }) };
+  });
+  var myDms = state.dms.filter(mine);
+  tabs.push({ key: 'dms', label: '✉️ DMs', count: state.dms.length, fresh: state.dms.some(function (d) { return d.seq === state.seq; }) });
+  state.sheet.forEach(function (s) {
+    if (s.name === 'Sheet1') return;
+    tabs.push({ key: 'sheet:' + s.book + '/' + s.name, label: '📄 ' + s.name.replace(/^Crossfire /, ''), count: null, fresh: s.grid.some(function (row) { return row.some(function (cell) { return cell && cell.seq === state.seq; }); }) });
+  });
+  var files = state.drive.reduce(function (n, f) { return n + f.files.length; }, 0);
+  tabs.push({ key: 'drive', label: '📁 Drive', count: files, fresh: state.drive.some(function (f) { return f.files.some(function (x) { return x.seq === state.seq; }); }) });
+  tabs.push({ key: 'log', label: 'Log', count: state.problems.length, fresh: state.problems.some(function (p) { return p.seq === state.seq; }) || state.botLog.some(function (p) { return p.seq === state.seq; }) });
+  if (!tabs.some(function (t) { return t.key === tab; })) tab = 'register';
+  $('tabs').innerHTML = '';
+  tabs.forEach(function (t) {
+    var b = document.createElement('button');
+    b.className = t.key === tab ? 'on' : '';
+    b.innerHTML = esc(t.label) + (t.count != null ? '<span class="count">' + t.count + '</span>' : '') + (t.fresh && t.key !== tab ? '<span class="dot" title="Changed by your last click"></span>' : '');
+    b.onclick = function () { tab = t.key; render(); };
+    $('tabs').appendChild(b);
+  });
+
+  var top = '';
+  if (notice) top += '<div class="bad">' + esc(notice) + '</div>';
+  var fresh = state.problems.filter(function (p) { return p.seq === state.seq && state.seq > 0; });
+  if (fresh.length) top += '<div class="bad"><b>Problems the simulator found:</b>\n' + fresh.map(function (p) { return '• ' + esc(p.text); }).join('\n') + '</div>';
+  var logged = state.botLog.filter(function (p) { return p.seq === state.seq && state.seq > 0; });
+  if (logged.length) top += '<div class="warn"><b>The bot logged (Railway would show this):</b>\n' + logged.map(function (p) { return esc(p.text.split('\n')[0]); }).join('\n') + '</div>';
+  $('notice').innerHTML = top;
+
+  var view = $('view');
+  view.innerHTML = '';
+  var channel = channelByKey(tab);
+  if (channel) {
+    var list = state.messages.filter(function (m) { return m.channelId === channel.id; }).map(function (m) { return { m: m, eph: false }; })
+      .concat(state.ephemerals.filter(function (e) { return mine(e) && e.channelId === channel.id; }).map(function (m) { return { m: m, eph: true }; }))
+      .sort(function (a, b) { return a.m.at - b.m.at || Number(a.m.id.slice(1)) - Number(b.m.id.slice(1)); });
+    if (!list.length) {
+      var hints = { register: 'No registration message here. Staff post it with /cf registration action:open (under Staff only in the sidebar).', 'registrations-review': 'Sign-up cards land here once a team submits (when this is the review channel).', 'staff-chat': 'Nothing here. Try running /cf registration here, or picking it as the review channel.' };
+      view.innerHTML = '<p class="empty">' + esc(hints[channel.name] || 'Nothing here yet.') + '</p>';
+      return;
+    }
+    list.forEach(function (item) { view.appendChild(messageEl(item.m, item.eph)); });
+    return;
+  }
+  if (tab === 'dms') {
+    if (!state.dms.length) { view.innerHTML = '<p class="empty">No DMs yet. The captain is DMed when they submit, when staff accept (with the payment link), decline or mark them paid.</p>'; return; }
+    view.innerHTML = state.dms.slice().reverse().map(function (d) {
+      return '<div class="dm' + (d.failed ? ' failed' : '') + (d.seq === state.seq ? ' fresh' : '') + '"><div class="to">To <b>@' + esc(state.names.users[d.userId] || d.userId) + '</b> · ' + esc(timeText(d.at, 't'))
+        + (d.failed ? ' · ❌ not delivered: their DMs are closed (the bot is told it failed)' : '') + (d.userId === person.id ? ' · that\'s you' : '') + '</div><div class="body">' + md(d.content) + '</div></div>';
+    }).join('');
+    return;
+  }
+  if (tab.indexOf('sheet:') === 0) {
+    var sheet = state.sheet.find(function (s) { return 'sheet:' + s.book + '/' + s.name === tab; });
+    if (sheet) view.appendChild(sheetEl(sheet));
+    return;
+  }
+  if (tab === 'drive') {
+    if (!state.drive.length) { view.innerHTML = '<p class="empty">No logos saved yet. They go in the "Crossfire Registration Logos" folder when a captain uploads one.</p>'; return; }
+    view.innerHTML = state.drive.map(function (folder) {
+      return '<h3 style="font-size:14px">📁 ' + esc(folder.name) + '</h3><div class="files">' + folder.files.map(function (f) {
+        return '<div class="file' + (f.seq === state.seq ? ' fresh' : '') + '"><img src="/drive/' + esc(f.id) + '" alt=""><div><b>' + esc(f.name) + '</b></div><div class="note" style="margin:0">' + Math.round(f.size / 1024) + ' KB · ' + esc(f.mimeType) + '<br>' + (f.shared ? 'Anyone with the link can view' : 'Private') + '</div></div>';
+      }).join('') + '</div>';
+    }).join('');
+    return;
+  }
+  if (tab === 'log') {
+    var line = function (t, text) { return '<div class="line"><span class="t">' + esc(timeText(t, 't')) + '</span>' + text + '</div>'; };
+    view.innerHTML = '<div class="log">'
+      + '<h3>Problems the simulator found</h3>' + (state.problems.length ? state.problems.map(function (p) { return line(p.at, esc(p.text)); }).join('') : '<p class="empty">None. Messages and forms the bot sent are all ones Discord would take, and every click was answered once.</p>')
+      + '<h3>Sheet script calls</h3>' + (state.sheetCalls.length ? state.sheetCalls.map(function (c) { return line(c.at, '<b>' + esc(c.action) + '</b>' + (c.sheetName ? ' · ' + esc(c.sheetName) : '') + ' → ' + esc(JSON.stringify(c.answer))); }).join('') : '<p class="empty">None yet.</p>')
+      + '<h3>What the bot logged</h3>' + (state.botLog.length ? state.botLog.map(function (p) { return line(p.at, esc(p.text)); }).join('') : '<p class="empty">Nothing.</p>')
+      + '<h3>Audit log</h3>' + (state.audit.length ? state.audit.map(function (e) {
+        var rest = Object.keys(e).filter(function (k) { return ['id', 'type', 'timestamp', 'actorId'].indexOf(k) < 0; }).map(function (k) { return k + ': ' + e[k]; }).join(' · ');
+        return line(Date.parse(e.timestamp), '<b>' + esc(e.type) + '</b>' + (e.actorId ? ' by ' + esc(state.names.users[e.actorId] || e.actorId) : '') + (rest ? ' · ' + esc(rest) : ''));
+      }).join('') : '<p class="empty">Nothing yet.</p>')
+      + '</div>';
+  }
+}
+
+$('as').onchange = function () { modalToken = null; lastKey = ''; render(); };
+$('cfAction').onchange = syncForm;
+$('cfRun').onclick = function () {
+  var action = $('cfAction').value;
+  var options = { action: action };
+  if (action === 'open') {
+    ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings'].forEach(function (name) {
+      var value = $('o_' + name).value.trim();
+      if (value) options[name] = value;
+    });
+  }
+  var channelKey = $('cfChannel').value;
+  act({ action: 'command', as: me().id, channel: channelKey, options: options }).then(function () { if (!notice) { tab = channelKey; lastKey = ''; render(); } });
+};
+document.querySelectorAll('[data-skip]').forEach(function (b) { b.onclick = function () { act({ action: 'skip', ms: Number(b.dataset.skip) }); }; });
+$('sheetMode').onchange = function () { act({ action: 'trouble', sheetMode: $('sheetMode').value }); };
+['driveDenied', 'faceitDown', 'roleTooLow'].forEach(function (id) { $(id).onchange = function () { var change = { action: 'trouble' }; change[id] = $(id).checked; act(change); }; });
+$('reset').onclick = function () {
+  if (!confirm('Wipe every registration, message, DM, sheet change and logo, and start over?')) return;
+  tab = 'register';
+  act({ action: 'reset' }).then(function () { fillCommand(); });
+};
+api();
+// Keep the page in step if the simulator restarts, without disturbing an open form.
+setInterval(function () { if (!busy && !document.hidden && !modalToken) api().catch(function () {}); }, 3000);
+</script>
+</body>
+</html>

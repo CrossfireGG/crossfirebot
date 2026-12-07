@@ -62,6 +62,21 @@
  *                         box on the roster tab (or a "Roster History" tab if there's no box):
  *                         date · team · action · player (linked to FACEIT) · spot · by who.
  *                         Refuses if any row changed since it was read.
+ *   "registrationSeason"  makes a season's three tabs on the registration spreadsheet (the ones
+ *                         missing), copied from Roster Tracking so they look like it:
+ *                         "<season> Registrations" (staff), "<season> Registrations (Public)" and
+ *                         "<season> Roster Tracking". See "Team registration" below.
+ *   "registrationSync"    writes one registration's block on "<season> Registrations" (found by its
+ *                         Registration #, or the next empty block), a line in that tab's
+ *                         REGISTRATION LOG (applied, accepted, paid ... with the time), and
+ *                         rewrites the public tab. Discord IDs and SteamID64s are written as text.
+ *   "registrationLogo"    saves a team's logo (sent as base64) in a Drive folder of the script
+ *                         owner's ("Crossfire Registration Logos" by default), viewable by link.
+ *                         Needs Drive access: Google asks once, when this version is deployed.
+ *   "rosterAddTeam"       adds a paid team's block (Team Info, Player Info, Starter 1-5, Sub 1-2,
+ *                         Coach) to the roster tab, formatted like the first block, in the first
+ *                         empty block or below the last one. A team already there is left alone.
+ *                         A season's roster tab that isn't there yet is made like "registrationSeason".
  *
  * Everything else in columns H–M is left for staff and is never touched.
  * After every write the tab is sorted by column A (date and time).
@@ -139,6 +154,10 @@ function doPost(e) {
     if (action === 'rosterTeam') return readRosterTeam(body);
     if (action === 'rosterApply') return applyRosterOps(body);
     if (action === 'rosterFindPlayer') return findRosterPlayer(body);
+    if (action === 'rosterAddTeam') return addRosterTeam(body);
+    if (action === 'registrationSeason') return setupRegistrationSeason(body);
+    if (action === 'registrationSync') return syncRegistration(body);
+    if (action === 'registrationLogo') return saveRegistrationLogo(body);
     if (action === 'availability') return readAvailability();
     if (action === 'teamInfo') return readTeamInfo();
     if (action === 'teamInfoUpdate') return updateTeamInfo(body.team, body.fields || {});
@@ -720,7 +739,9 @@ function findRosterPlayer(body) {
 const ROSTER_HISTORY_HEADERS = ['Date', 'Team', 'Action', 'Player', 'Role/Spot', 'Requested by'];
 const ROSTER_HISTORY_TITLE = /roster\s*change\s*hist/i;
 
-function findRosterHistoryBox(sheet) {
+// A box found by its title (in the first 10 rows): { row, column, width (the title's merge) }.
+function findRosterHistoryBox(sheet, title) {
+  const pattern = title || ROSTER_HISTORY_TITLE;
   const lastColumn = sheet.getLastColumn();
   if (lastColumn < 1) return null;
   const rows = Math.min(sheet.getLastRow(), 10);
@@ -728,7 +749,7 @@ function findRosterHistoryBox(sheet) {
   const values = sheet.getRange(1, 1, rows, lastColumn).getValues();
   for (let r = 0; r < values.length; r++) {
     for (let c = 0; c < values[r].length; c++) {
-      if (!ROSTER_HISTORY_TITLE.test(String(values[r][c]))) continue;
+      if (!pattern.test(String(values[r][c]))) continue;
       const title = sheet.getRange(r + 1, c + 1);
       const merged = typeof title.getMergedRanges === 'function' ? title.getMergedRanges() : [];
       return { row: r + 1, column: c + 1, width: merged.length ? merged[0].getNumColumns() : ROSTER_HISTORY_HEADERS.length };
@@ -748,31 +769,12 @@ function appendRosterHistory(body, teamName, entries) {
   const roster = book.getSheetByName(body.sheetName);
   const box = roster ? findRosterHistoryBox(roster) : null;
   if (box) {
-    const sheet = roster;
-    // The next empty row under the title, in the box's first column.
-    const scan = Math.max(sheet.getLastRow() - box.row, 0);
-    let start = box.row + 1;
-    if (scan > 0) {
-      const existing = sheet.getRange(box.row + 1, box.column, scan, 1).getValues();
-      for (let i = existing.length - 1; i >= 0; i--) {
-        if (String(existing[i][0]).trim()) { start = box.row + 2 + i; break; }
-      }
-    }
-    entries.forEach((entry, index) => {
-      const row = start + index;
-      const cell = sheet.getRange(row, box.column, 1, box.width);
-      const merged = typeof cell.getMergedRanges === 'function' ? cell.getMergedRanges() : [];
-      if (!merged.length) {
-        // Past the drawn box: same look as its first row, merged across the box.
-        sheet.getRange(box.row + 1, box.column, 1, box.width).copyTo(cell, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-        cell.merge();
-      }
+    appendBoxLines_(roster, box, entries.map((entry) => {
       const line = rosterHistoryLine(body, teamName, entry);
-      const builder = SpreadsheetApp.newRichTextValue().setText(line);
       const at = entry.player ? line.indexOf(' · ' + entry.player + ' · ') : -1;
-      if (at >= 0 && /^https?:\/\//i.test(entry.faceit)) builder.setLinkUrl(at + 3, at + 3 + entry.player.length, entry.faceit);
-      sheet.getRange(row, box.column).setRichTextValue(builder.build());
-    });
+      const link = at >= 0 && /^https?:\/\//i.test(entry.faceit) ? { start: at + 3, end: at + 3 + entry.player.length, url: entry.faceit } : null;
+      return { text: line, link: link };
+    }));
     return entries.length;
   }
 
@@ -795,6 +797,361 @@ function appendRosterHistory(body, teamName, entries) {
     sheet.getRange(start + index, 4).setRichTextValue(SpreadsheetApp.newRichTextValue().setText(entry.player).setLinkUrl(entry.faceit).build());
   });
   return rows.length;
+}
+
+// The next empty row under a box's title (in its first column) gets each line, merged across the
+// box; rows past the drawn box get the look of its first row. lines: [{ text, link: { start, end, url } | null }]
+function appendBoxLines_(sheet, box, lines) {
+  const scan = Math.max(sheet.getLastRow() - box.row, 0);
+  let start = box.row + 1;
+  if (scan > 0) {
+    const existing = sheet.getRange(box.row + 1, box.column, scan, 1).getValues();
+    for (let i = existing.length - 1; i >= 0; i--) {
+      if (String(existing[i][0]).trim()) { start = box.row + 2 + i; break; }
+    }
+  }
+  const last = start + lines.length - 1;
+  if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
+  lines.forEach((line, index) => {
+    const row = start + index;
+    const cell = sheet.getRange(row, box.column, 1, box.width);
+    const merged = typeof cell.getMergedRanges === 'function' ? cell.getMergedRanges() : [];
+    if (!merged.length) {
+      sheet.getRange(box.row + 1, box.column, 1, box.width).copyTo(cell, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      cell.merge();
+    }
+    const builder = SpreadsheetApp.newRichTextValue().setText(String(line.text));
+    if (line.link) builder.setLinkUrl(line.link.start, line.link.end, line.link.url);
+    sheet.getRange(row, box.column).setRichTextValue(builder.build());
+  });
+}
+
+// ---- Team registration (/cf registration) ----
+// Each season has three tabs on the registration spreadsheet, made the first time they're needed
+// as copies of the roster tab (body.templateSpreadsheetId / templateSheetName: Roster Tracking), so
+// they look like it. Every tab is team blocks like Roster Tracking's: 11 rows (headers, Team Info,
+// Player Info, Starter 1-5, Sub 1-2, Coach) and a divider row, block after block.
+//   "<season> Registrations"           every sign-up, for staff: the Roster Tracking block, then the
+//                                      registration's own columns J-U (Registration #, Status, Applied,
+//                                      Accepted, Paid, ... and each player's Discord ID and date of
+//                                      birth), and a REGISTRATION LOG box where Roster Tracking has
+//                                      its history box: one timestamped line per sign-up or status change.
+//   "<season> Registrations (Public)"  the teams on the waitlist, accepted or paid, with no Discord,
+//                                      SteamID64, full names, emails or dates of birth.
+//   "<season> Roster Tracking"         an empty copy of Roster Tracking: paid teams are added here.
+// The bot sends every cell of a block (text, or { text, url } for a link); the script only places it.
+const REGISTRATION_EXTRA_COLUMNS = 12; // J-U on the registrations tab
+const REGISTRATION_LOG_TITLE = 'REGISTRATION LOG';
+const REGISTRATION_LOG_PATTERN = /registration\s*log/i;
+const PUBLIC_BLOCK_WIDTH = 9; // A-I
+
+function registrationTemplate_(body) {
+  if (!body.templateSpreadsheetId || !body.templateSheetName) return null;
+  try {
+    const sheet = SpreadsheetApp.openById(body.templateSpreadsheetId).getSheetByName(body.templateSheetName);
+    return sheet && readRosterBlocks(sheet).length ? sheet : null;
+  } catch (error) {
+    return null; // no access: the tab is made plain instead
+  }
+}
+
+// The season tab called `name` in `book`, made the first time. kind: 'registrations', 'public' or
+// 'roster'. Returns { sheet, created }.
+function seasonTab_(book, name, kind, body) {
+  const existing = book.getSheetByName(name);
+  if (existing) return { sheet: existing, created: false };
+  const template = registrationTemplate_(body);
+  let sheet;
+  if (template) {
+    sheet = template.copyTo(book);
+    sheet.setName(name);
+    emptyRosterTab_(sheet);
+  } else {
+    sheet = plainRosterTab_(book, name);
+  }
+  if (kind === 'registrations') widenForRegistrations_(sheet);
+  if (kind === 'public') dropHistoryBox_(sheet);
+  return { sheet: sheet, created: true };
+}
+
+// A copy of Roster Tracking with no teams: its first block (labels and look) and the divider after
+// it stay, the rows below go, and the history box's lines are cleared.
+function emptyRosterTab_(sheet) {
+  const first = readRosterBlocks(sheet)[0].headerRow - 1;
+  const keep = first + ROSTER_BLOCK_HEIGHT_; // the divider row after the first block
+  const box = findRosterHistoryBox(sheet);
+  if (box && keep > box.row) sheet.getRange(box.row + 1, box.column, keep - box.row, box.width).clearContent();
+  if (sheet.getMaxRows() > keep) sheet.deleteRows(keep + 1, sheet.getMaxRows() - keep);
+  sheet.getRange(first + 1, 2, 1, 8).clearContent();
+  sheet.getRange(first + 3, 2, ROSTER_SLOT_ROWS, 8).clearContent();
+}
+
+// With no Roster Tracking to copy: one block of labels, bold headers, and the history box's title.
+function plainRosterTab_(book, name) {
+  const sheet = book.insertSheet(name);
+  sheet.getRange(1, 1, ROSTER_BLOCK_HEIGHT_, 9).setValues(rosterBlockRows_({}));
+  sheet.getRange(1, 1, 1, 9).setFontWeight('bold');
+  sheet.getRange(3, 1, 1, 9).setFontWeight('bold');
+  sheet.getRange(2, 1, ROSTER_BLOCK_HEIGHT_ - 1, 1).setFontWeight('bold');
+  sheet.getRange(1, 11).setValue('ROSTER CHANGE HISTORY');
+  sheet.getRange(1, 11, 1, ROSTER_HISTORY_HEADERS.length).merge().setFontWeight('bold');
+  return sheet;
+}
+
+// The registrations tab: 12 columns after I for the registration's own cells, looking like column
+// I; the history box moves right with them and becomes the REGISTRATION LOG.
+function widenForRegistrations_(sheet) {
+  const first = readRosterBlocks(sheet)[0].headerRow - 1;
+  sheet.insertColumnsAfter(9, REGISTRATION_EXTRA_COLUMNS);
+  const look = sheet.getRange(first, 9, ROSTER_BLOCK_HEIGHT_ + 1, 1);
+  for (let c = 10; c < 10 + REGISTRATION_EXTRA_COLUMNS; c++) {
+    look.copyTo(sheet.getRange(first, c, ROSTER_BLOCK_HEIGHT_ + 1, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+  }
+  sheet.setColumnWidths(10, REGISTRATION_EXTRA_COLUMNS, sheet.getColumnWidth(9));
+  const box = findRosterHistoryBox(sheet);
+  if (box) sheet.getRange(box.row, box.column).setValue(REGISTRATION_LOG_TITLE);
+}
+
+// The public tab has no history box.
+function dropHistoryBox_(sheet) {
+  const box = findRosterHistoryBox(sheet);
+  if (!box) return;
+  const range = sheet.getRange(box.row, box.column, Math.max(sheet.getMaxRows() - box.row + 1, 1), box.width);
+  range.breakApart();
+  range.clear();
+}
+
+// Each block's first row (its header row), top to bottom.
+function blockStarts_(sheet) {
+  return readRosterBlocks(sheet).map((block) => block.headerRow - 1);
+}
+
+// A new block after the last one, with a divider before it, formatted like the first block.
+function appendBlock_(sheet, starts, width) {
+  const first = starts[0];
+  const start = starts[starts.length - 1] + ROSTER_BLOCK_HEIGHT_ + 1;
+  const last = start + ROSTER_BLOCK_HEIGHT_; // its divider row
+  if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), last - sheet.getMaxRows());
+  sheet.getRange(first + ROSTER_BLOCK_HEIGHT_, 1, 1, width).copyTo(sheet.getRange(start - 1, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+  sheet.getRange(first, 1, ROSTER_BLOCK_HEIGHT_, width).copyTo(sheet.getRange(start, 1, ROSTER_BLOCK_HEIGHT_, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+  sheet.setRowHeights(start - 1, ROSTER_BLOCK_HEIGHT_ + 1, sheet.getRowHeight(first));
+  starts.push(start);
+  return start;
+}
+
+// One cell from the bot: text, or { text, url } for a link showing `text`.
+function registrationCell_(cell, linkLabel) {
+  const builder = SpreadsheetApp.newRichTextValue();
+  if (cell && typeof cell === 'object') {
+    const url = String(cell.url || '');
+    builder.setText(String(cell.text || linkLabel));
+    if (/^https?:\/\//i.test(url)) builder.setLinkUrl(url);
+    return builder.build();
+  }
+  return builder.setText(cell === null || cell === undefined ? '' : String(cell)).build();
+}
+
+// Writes rows of cells at `start`, as text (long numbers like Discord IDs and SteamID64s keep every
+// digit). Short rows are padded to the widest.
+function writeRegistrationRows_(sheet, start, rows, linkLabel) {
+  const width = Math.max.apply(null, rows.map((row) => row.length));
+  const range = sheet.getRange(start, 1, rows.length, width);
+  range.setNumberFormat('@');
+  range.setRichTextValues(rows.map((row) => {
+    const cells = row.map((cell) => registrationCell_(cell, linkLabel));
+    while (cells.length < width) cells.push(registrationCell_('', linkLabel));
+    return cells;
+  }));
+}
+
+// The registration's block on the registrations tab: the block whose key cell (Team Info row,
+// body.keyColumn) is body.key, else the first block with no team, else a new block at the end.
+// Returns its Team Info row.
+function placeRegistrationBlock_(sheet, body, linkLabel) {
+  const keyColumn = Number(body.keyColumn) || 10;
+  const key = String(body.key || '').trim();
+  const blocks = readRosterBlocks(sheet);
+  const starts = blocks.map((block) => block.headerRow - 1);
+  const lastRow = sheet.getLastRow();
+  const keys = lastRow ? sheet.getRange(1, keyColumn, lastRow, 1).getDisplayValues().map((row) => String(row[0]).trim()) : [];
+  const keyAt = (block) => keys[block.headerRow - 1] || '';
+  const target = blocks.filter((block) => key && keyAt(block) === key)[0]
+    || blocks.filter((block) => !String(block.teamName || '').trim() && !keyAt(block))[0];
+  // A tab staff emptied completely starts again at row 1.
+  const start = target ? target.headerRow - 1 : starts.length ? appendBlock_(sheet, starts, body.rows[0].length) : 1;
+  writeRegistrationRows_(sheet, start, body.rows, linkLabel);
+  return start + 1;
+}
+
+// The public tab, rewritten from the top: block after block, and any blocks left over below cleared
+// (a team that was declined or withdrew drops off).
+function writePublicTab_(sheet, blocks, linkLabel) {
+  const starts = blockStarts_(sheet);
+  if (!starts.length) {
+    // A tab staff emptied completely starts again at row 1.
+    writeRegistrationRows_(sheet, 1, blocks[0], linkLabel);
+    starts.push(1);
+  }
+  while (starts.length < blocks.length) appendBlock_(sheet, starts, PUBLIC_BLOCK_WIDTH);
+  const evenly = starts.slice(0, blocks.length).every((start, i) => start === starts[0] + i * (ROSTER_BLOCK_HEIGHT_ + 1));
+  if (evenly) {
+    // One write for every block, dividers included (they're empty).
+    const rows = [];
+    blocks.forEach((block, i) => {
+      if (i) rows.push(['']);
+      block.forEach((row) => rows.push(row));
+    });
+    writeRegistrationRows_(sheet, starts[0], rows, linkLabel);
+  } else {
+    blocks.forEach((block, i) => writeRegistrationRows_(sheet, starts[i], block, linkLabel));
+  }
+  for (let i = blocks.length; i < starts.length; i++) {
+    sheet.getRange(starts[i] - 1, 1, ROSTER_BLOCK_HEIGHT_ + 1, PUBLIC_BLOCK_WIDTH).clear();
+  }
+}
+
+// Makes the season's tabs (the ones missing): body { spreadsheetId, publicSpreadsheetId, tabs:
+// { registrations, public, roster }, templateSpreadsheetId, templateSheetName, blank: { registrations,
+// public } (a block of labels for a new tab's first block), linkLabel } -> { created, existing }.
+function setupRegistrationSeason(body) {
+  if (!body.spreadsheetId) return reply(400, { ok: false, error: 'spreadsheetId is required' });
+  const tabs = body.tabs || {};
+  const blank = body.blank || {};
+  const linkLabel = String(body.linkLabel || '…');
+  const created = [];
+  const existing = [];
+  [['registrations', body.spreadsheetId], ['public', body.publicSpreadsheetId || body.spreadsheetId], ['roster', body.spreadsheetId]].forEach((entry) => {
+    const kind = entry[0];
+    const name = String(tabs[kind] || '');
+    if (!name) return;
+    const tab = seasonTab_(SpreadsheetApp.openById(entry[1]), name, kind, body);
+    if (tab.created && Array.isArray(blank[kind]) && blank[kind].length) {
+      writeRegistrationRows_(tab.sheet, blockStarts_(tab.sheet)[0], blank[kind], linkLabel);
+    }
+    (tab.created ? created : existing).push(name);
+  });
+  return reply(200, { ok: true, created: created, existing: existing });
+}
+
+// Writes one registration on the season's tabs. body: { spreadsheetId, sheetName (registrations
+// tab), key, keyColumn, rows (its block), logLine (for the REGISTRATION LOG), publicSpreadsheetId,
+// publicSheetName, publicBlocks (every team on the public tab, in order), templateSpreadsheetId,
+// templateSheetName, linkLabel } -> { row (its Team Info row), created, logged, publicError }.
+function syncRegistration(body) {
+  if (!body.spreadsheetId || !body.sheetName) return reply(400, { ok: false, error: 'spreadsheetId and sheetName are required' });
+  if (!Array.isArray(body.rows) || body.rows.length !== ROSTER_BLOCK_HEIGHT_) return reply(400, { ok: false, error: 'rows must be one block (' + ROSTER_BLOCK_HEIGHT_ + ' rows)' });
+  const linkLabel = String(body.linkLabel || '…');
+  const tab = seasonTab_(SpreadsheetApp.openById(body.spreadsheetId), body.sheetName, 'registrations', body);
+  const result = { ok: true, created: tab.created, row: placeRegistrationBlock_(tab.sheet, body, linkLabel), logged: false };
+  if (body.logLine) {
+    const box = findRosterHistoryBox(tab.sheet, REGISTRATION_LOG_PATTERN);
+    if (box) appendBoxLines_(tab.sheet, box, [{ text: String(body.logLine), link: null }]);
+    result.logged = Boolean(box);
+  }
+  if (body.publicSheetName && Array.isArray(body.publicBlocks) && body.publicBlocks.length) {
+    try {
+      const book = SpreadsheetApp.openById(body.publicSpreadsheetId || body.spreadsheetId);
+      writePublicTab_(seasonTab_(book, body.publicSheetName, 'public', body).sheet, body.publicBlocks, linkLabel);
+    } catch (error) {
+      result.publicError = String(error);
+    }
+  }
+  return reply(200, result);
+}
+
+// Saves a team logo in Drive. body: { fileName, mimeType, base64, folderName } -> { id, url }.
+function saveRegistrationLogo(body) {
+  const bytes = Utilities.base64Decode(String(body.base64 || ''));
+  if (!bytes.length) return reply(400, { ok: false, error: 'no file' });
+  const folderName = String(body.folderName || 'Crossfire Registration Logos');
+  const folders = DriveApp.getFoldersByName(folderName);
+  const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+  const blob = Utilities.newBlob(bytes, String(body.mimeType || 'image/png'), String(body.fileName || 'logo.png'));
+  const file = folder.createFile(blob);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (error) {
+    // A Workspace policy may forbid link sharing; the file is still saved.
+  }
+  return reply(200, { ok: true, id: file.getId(), url: file.getUrl() });
+}
+
+// Adds a paid team's block to the roster tab. body: { spreadsheetId, sheetName, team: { teamName,
+// captain, twitter, faceitUrl, vrs, logo, players: [8 x { alias, discord, twitter, faceit, hltv,
+// nationality, steamId, fullName }] }, linkLabel }. A team already on the tab (same name or FACEIT
+// team link) is left alone: { existing: true, headerRow }.
+function addRosterTeam(body) {
+  let sheet = rosterSheet(body);
+  // A season's roster tab (body.templateSheetName given) is made the first time, like Roster Tracking.
+  if (!sheet && body.spreadsheetId && body.sheetName && body.templateSheetName) {
+    sheet = seasonTab_(SpreadsheetApp.openById(body.spreadsheetId), String(body.sheetName), 'roster', body).sheet;
+  }
+  if (!sheet) return reply(500, { ok: false, error: 'roster tab "' + body.sheetName + '" not found' });
+  const team = body.team || {};
+  if (!String(team.teamName || '').trim()) return reply(400, { ok: false, error: 'team name is required' });
+  const id = rosterTeamId(team.faceitUrl);
+  const same = readRosterBlocks(sheet).filter((block) => (String(block.teamName || '').trim() && rosterKey(block.teamName) === rosterKey(team.teamName))
+    || (id && rosterTeamId(block.faceitUrl) === id))[0];
+  if (same) return reply(200, { ok: true, existing: true, headerRow: same.headerRow });
+  const starts = writeRosterBlocks_(sheet, [team], String(body.linkLabel || '…'));
+  return reply(200, { ok: true, existing: false, headerRow: starts[0] + 1 });
+}
+
+// Writes team blocks on the roster tab, in empty blocks (no team name) first, then below the last
+// block, each after a copy of the divider row. New blocks are formatted like the first block on the
+// tab (the template); a tab with no blocks yet gets them, unformatted, after whatever is in
+// columns A-I. Returns each block's first row.
+function writeRosterBlocks_(target, teams, linkLabel) {
+  const width = 9;
+  const blocks = readRosterBlocks(target);
+  const templateStart = blocks.length ? blocks[0].headerRow - 1 : 0;
+  const template = templateStart ? target.getRange(templateStart, 1, ROSTER_BLOCK_HEIGHT_, width) : null;
+  const divider = templateStart ? target.getRange(templateStart + ROSTER_BLOCK_HEIGHT_, 1, 1, width) : null;
+  const rowHeight = templateStart ? target.getRowHeight(templateStart) : 0;
+  const free = blocks.filter((block) => !String(block.teamName || '').trim()).map((block) => block.headerRow - 1);
+  const used = blocks.length ? 0 : lastUsedRow_(target, width);
+  let next = blocks.length ? blocks[blocks.length - 1].headerRow - 1 + ROSTER_BLOCK_HEIGHT_ + 1 : (used ? used + 2 : 1);
+  const starts = [];
+  teams.forEach((team) => {
+    let start = free.shift();
+    if (!start) {
+      start = next;
+      next += ROSTER_BLOCK_HEIGHT_ + 1;
+      if (template) {
+        divider.copyTo(target.getRange(start - 1, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+        template.copyTo(target.getRange(start, 1, ROSTER_BLOCK_HEIGHT_, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+        target.setRowHeights(start - 1, ROSTER_BLOCK_HEIGHT_ + 1, rowHeight);
+      }
+    }
+    // SteamID64 is 17 digits: plain text, or Sheets rounds the last digits away.
+    target.getRange(start + 3, 8, 8, 1).setNumberFormat('@');
+    target.getRange(start, 1, ROSTER_BLOCK_HEIGHT_, width).setValues(rosterBlockRows_(team));
+    const link = (r, c, url, label) => {
+      if (!/^https?:\/\//i.test(String(url || ''))) return;
+      target.getRange(r, c).setRichTextValue(SpreadsheetApp.newRichTextValue().setText(label).setLinkUrl(url).build());
+    };
+    link(start + 1, 4, team.twitter, String(team.twitter || '').replace(/^https?:\/\/(www\.)?/i, ''));
+    link(start + 1, 5, team.faceitUrl, 'faceit.com/...');
+    link(start + 1, 9, team.logo, 'Logo');
+    (team.players || []).forEach((player, index) => {
+      link(start + 3 + index, 4, player.twitter, linkLabel);
+      link(start + 3 + index, 5, player.faceit, linkLabel);
+      link(start + 3 + index, 6, player.hltv, linkLabel);
+    });
+    starts.push(start);
+  });
+  return starts;
+}
+
+// The last row with anything in columns 1..width (0 when they're empty).
+function lastUsedRow_(sheet, width) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 1) return 0;
+  const values = sheet.getRange(1, 1, lastRow, width).getValues();
+  for (let i = values.length - 1; i >= 0; i--) {
+    if (values[i].some((value) => String(value).trim())) return i + 1;
+  }
+  return 0;
 }
 
 function findColumnByHeaderContaining(sheet, text) {
@@ -835,42 +1192,10 @@ function migrateRosterTracking() {
   const book = SpreadsheetApp.openById(ROSTER_MIGRATION_SPREADSHEET_ID_());
   const target = book.getSheetByName(MIGRATION_TARGET_TAB);
   const plan = planRosterMigration_();
-  const width = 9;
   // The tab's own layout: the first team block (rows 1-11) is the template for every team, and the
   // row right after it (the black divider) is the template for the row between teams.
-  const blocks = readRosterBlocks(target);
-  if (!blocks.length) throw new Error('Set up one team block on ' + MIGRATION_TARGET_TAB + ' first (it is used as the template).');
-  const templateStart = blocks[0].headerRow - 1;
-  const template = target.getRange(templateStart, 1, ROSTER_BLOCK_HEIGHT_, width);
-  const divider = target.getRange(templateStart + ROSTER_BLOCK_HEIGHT_, 1, 1, width);
-  const rowHeight = target.getRowHeight(templateStart);
-  // Empty blocks already on the tab (no team name) are filled first, in order; the rest go below the
-  // last block, each after a divider row, the same way as the template.
-  const free = blocks.filter((block) => !String(block.teamName || '').trim()).map((block) => block.headerRow - 1);
-  let next = blocks[blocks.length - 1].headerRow - 1 + ROSTER_BLOCK_HEIGHT_ + 1;
-  plan.add.forEach((team) => {
-    let start = free.shift();
-    if (!start) {
-      start = next;
-      next += ROSTER_BLOCK_HEIGHT_ + 1;
-      divider.copyTo(target.getRange(start - 1, 1, 1, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-      template.copyTo(target.getRange(start, 1, ROSTER_BLOCK_HEIGHT_, width), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-      target.setRowHeights(start - 1, ROSTER_BLOCK_HEIGHT_ + 1, rowHeight);
-    }
-    // SteamID64 is 17 digits: plain text, or Sheets rounds the last digits away.
-    target.getRange(start + 3, 8, 8, 1).setNumberFormat('@');
-    target.getRange(start, 1, ROSTER_BLOCK_HEIGHT_, width).setValues(rosterMigrationRows_(team));
-    const link = (r, c, url, label) => {
-      if (!/^https?:\/\//i.test(url)) return;
-      target.getRange(r, c).setRichTextValue(SpreadsheetApp.newRichTextValue().setText(label).setLinkUrl(url).build());
-    };
-    link(start + 1, 4, team.twitter, team.twitter.replace(/^https?:\/\/(www\.)?/i, ''));
-    link(start + 1, 5, team.faceitUrl, 'faceit.com/...');
-    team.players.forEach((player, index) => {
-      link(start + 3 + index, 5, player.faceit, MIGRATION_LINK_LABEL);
-      link(start + 3 + index, 6, player.hltv, MIGRATION_LINK_LABEL);
-    });
-  });
+  if (!readRosterBlocks(target).length) throw new Error('Set up one team block on ' + MIGRATION_TARGET_TAB + ' first (it is used as the template).');
+  writeRosterBlocks_(target, plan.add, MIGRATION_LINK_LABEL);
   Logger.log('Added ' + plan.add.length + ' team(s) to ' + MIGRATION_TARGET_TAB + '. Skipped ' + plan.existing.length + ' already there and ' + plan.skipped.length + ' not this season.');
   return plan.add.length;
 }
@@ -953,15 +1278,16 @@ function planRosterMigration_() {
   return plan;
 }
 
-function rosterMigrationRows_(team) {
+// One team's 11 rows on the roster tab (see "Roster tab" above).
+function rosterBlockRows_(team) {
   const rows = [
     ['', 'Team', 'Captian', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo'],
-    ['Team Info', team.teamName, team.captain, team.twitter, team.faceitUrl, '', team.vrs, '', ''],
+    ['Team Info', team.teamName || '', team.captain || '', team.twitter || '', team.faceitUrl || '', team.hltv || '', team.vrs || '', team.abbreviation || '', team.logo || ''],
     ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name']
   ];
   ROSTER_MIGRATION_LABELS_.forEach((label, index) => {
-    const p = team.players[index] || {};
-    rows.push([label, p.alias || '', p.discord || '', '', p.faceit || '', p.hltv || '', p.nationality || '', p.steamId || '', p.fullName || '']);
+    const p = (team.players || [])[index] || {};
+    rows.push([label, p.alias || '', p.discord || '', p.twitter || '', p.faceit || '', p.hltv || '', p.nationality || '', p.steamId || '', p.fullName || '']);
   });
   return rows;
 }

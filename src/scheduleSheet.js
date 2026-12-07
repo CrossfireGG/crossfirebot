@@ -160,6 +160,22 @@ export class LogOnlyScheduleSheet {
     return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)', matches: [] };
   }
 
+  async setupRegistrationSeason() {
+    return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)', created: [], existing: [] };
+  }
+
+  async syncRegistration() {
+    return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)' };
+  }
+
+  async saveRegistrationLogo() {
+    return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)' };
+  }
+
+  async addRosterTeam() {
+    return { ok: false, skipped: true, error: 'no Google Sheet connected (SCHEDULE_SHEET_WEBHOOK_URL is empty)' };
+  }
+
   // Without a sheet there is nothing to look in, so no form is ever confirmed here.
   async lookupPostCastForms(requestIds) {
     this.log.info?.(`Schedule sheet (log-only): cannot look up post-cast forms for ${(requestIds || []).join(', ')}`);
@@ -255,6 +271,41 @@ export class AppsScriptScheduleSheet {
     return { ...result, matches: Array.isArray(body.matches) ? body.matches : [] };
   }
 
+  // Makes a season's registration tabs (the ones missing), copied from Roster Tracking:
+  // { spreadsheetId, publicSpreadsheetId, tabs: { registrations, public, roster }, templateSpreadsheetId,
+  // templateSheetName, blank, linkLabel } -> { created: [tab names], existing: [tab names] }.
+  // Copying tabs can take a while, so it gets longer than the usual timeout.
+  async setupRegistrationSeason(entry) {
+    const { body, ...result } = await this.post('registrationSeason', null, entry, { timeoutMs: Math.max(this.timeoutMs, 60_000) });
+    if (!result.ok) return { ...result, created: [], existing: [] };
+    return { ...result, created: Array.isArray(body.created) ? body.created : [], existing: Array.isArray(body.existing) ? body.existing : [] };
+  }
+
+  // Writes a registration's block on the season's registrations tab, a REGISTRATION LOG line, and
+  // the public tab: { spreadsheetId, sheetName, key, keyColumn, rows, logLine, publicSpreadsheetId,
+  // publicSheetName, publicBlocks, templateSpreadsheetId, templateSheetName, linkLabel } ->
+  // { row (its Team Info row), created, logged, publicError }.
+  async syncRegistration(entry) {
+    const { body, ...result } = await this.post('registrationSync', null, entry, { timeoutMs: Math.max(this.timeoutMs, 30_000) });
+    if (!result.ok) return result;
+    return { ...result, row: body.row ?? null, created: Boolean(body.created), logged: Boolean(body.logged), publicError: body.publicError || null };
+  }
+
+  // Saves a team logo in Google Drive: { fileName, mimeType, base64, folderName } -> { id, url }.
+  async saveRegistrationLogo(file) {
+    const { body, ...result } = await this.post('registrationLogo', null, file);
+    if (!result.ok) return result;
+    return { ...result, id: body.id || null, url: body.url || null };
+  }
+
+  // Adds a paid team's block to the roster tab: { spreadsheetId, sheetName, team, linkLabel } ->
+  // { headerRow, existing } (existing: the team was already there and was left alone).
+  async addRosterTeam(entry) {
+    const { body, ...result } = await this.post('rosterAddTeam', null, entry, { timeoutMs: Math.max(this.timeoutMs, 30_000) });
+    if (!result.ok) return result;
+    return { ...result, headerRow: body.headerRow ?? null, existing: Boolean(body.existing) };
+  }
+
   // The crew availability tabs: { tabs: [{ name, values, backgrounds }] }.
   async readAvailability() {
     const { body, ...result } = await this.post('availability', null);
@@ -276,9 +327,9 @@ export class AppsScriptScheduleSheet {
     return { ...result, row: body.row ?? null, created: Boolean(body.created) };
   }
 
-  async post(action, row, extra = {}) {
+  async post(action, row, extra = {}, { timeoutMs = this.timeoutMs } = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await this.fetchImpl(this.webhookUrl, {
         method: 'POST',
@@ -308,7 +359,7 @@ export class AppsScriptScheduleSheet {
       return { ok: true, skipped: false, error: null, body };
     } catch (error) {
       const message = error?.name === 'AbortError'
-        ? `timed out after ${this.timeoutMs}ms; Apps Script may still finish the write, so check the sheet before retrying`
+        ? `timed out after ${timeoutMs}ms; Apps Script may still finish the write, so check the sheet before retrying`
         : (error?.message || String(error));
       return { ok: false, skipped: false, error: message };
     } finally {

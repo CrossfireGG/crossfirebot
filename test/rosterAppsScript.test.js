@@ -24,6 +24,8 @@ function loadScript(grid, links = {}, { merged = [] } = {}) {
     },
     getLastColumn: () => width(),
     getMaxRows: () => grid.length,
+    getRowHeight: () => 21,
+    setRowHeights: () => {},
     insertRowsAfter: (_after, count) => ensure(grid.length + count),
     getRange: (r, c, nr = 1, nc = 1) => ({
       r,
@@ -89,7 +91,7 @@ function loadScript(grid, links = {}, { merged = [] } = {}) {
   };
   globalThis.ContentService = { createTextOutput: (text) => ({ setMimeType: () => ({ text }), text }), MimeType: { JSON: 'json' } };
   const source = fs.readFileSync(new URL('../docs/schedule-log-apps-script.gs', import.meta.url), 'utf8');
-  const fns = new Function(`${source}; return { readRosterTeam, applyRosterOps, findRosterPlayer };`)();
+  const fns = new Function(`${source}; return { readRosterTeam, applyRosterOps, findRosterPlayer, addRosterTeam };`)();
   const call = (name, body) => JSON.parse(fns[name]({ spreadsheetId: 'x', sheetName: 'Roster Tracking', ...body }).text);
   return { call, formats, history, merges, formatCopies, partialLinks };
 }
@@ -295,6 +297,50 @@ test('roster sheet: undoing a captain change puts the Captain cell back', () => 
   assert.deepEqual(undo.ops, [{ op: 'captain', value: 'a1' }]);
   assert.equal(call('applyRosterOps', { teamName: 'Alpha', headerRow: 2, expect: undo.expect, expectCaptain: undo.expectCaptain, ops: undo.ops }).ok, true);
   assert.equal(grid[1][2], 'a1');
+});
+
+const PAID_TEAM = {
+  teamName: 'Gamma',
+  captain: 'gammacap',
+  twitter: 'https://x.com/gamma',
+  faceitUrl: 'https://www.faceit.com/en/teams/33333333-3333-3333-3333-333333333333',
+  vrs: '',
+  logo: 'https://drive.google.com/file/d/LOGO/view',
+  players: [NEW, {}, {}, {}, {}, {}, {}, {}]
+};
+
+test('roster sheet: a paid registration adds its block after the last one, formatted like the first', () => {
+  const { grid, links, call, formats, formatCopies } = setup();
+  const added = call('addRosterTeam', { team: PAID_TEAM, linkLabel: '…' });
+  assert.deepEqual([added.ok, added.existing, added.headerRow], [true, false, 25]);
+  assert.deepEqual(grid[23].slice(0, 9), ['', 'Team', 'Captian', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo']);
+  assert.deepEqual(grid[24].slice(0, 9), ['Team Info', 'Gamma', 'gammacap', 'x.com/gamma', 'faceit.com/...', '', '', '', 'Logo']);
+  assert.deepEqual([links['25:4'], links['25:5'], links['25:9']], ['https://x.com/gamma', PAID_TEAM.faceitUrl, PAID_TEAM.logo]);
+  assert.deepEqual(grid[26].slice(0, 9), ['Starter 1:', 'newguy', 'newguy', '…', '…', '…', 'Canada', '76561198000000009', 'New Guy']);
+  assert.equal(links['27:4'], 'https://x.com/newguy', 'player Twitter linked too');
+  assert.equal(grid[33][0], 'Coach:');
+  assert.equal(formats['27:8'], '@');
+  assert.ok(formatCopies.some((copy) => copy.from === '1:1' && copy.to === '24:1' && copy.rows === 11), 'the first block is the template');
+  assert.equal(call('readRosterTeam', { teamName: 'gamma' }).team.headerRow, 25, 'Roster Change tickets can find it');
+  assert.equal(call('readRosterTeam', { captainDiscord: 'GammaCap' }).team.teamName, 'Gamma', 'by its captain too');
+
+  const again = call('addRosterTeam', { team: { ...PAID_TEAM, teamName: 'Gamma Renamed' } });
+  assert.deepEqual([again.existing, again.headerRow], [true, 25], 'the same FACEIT team is left alone');
+  assert.equal(call('addRosterTeam', { team: { ...PAID_TEAM, teamName: 'BETA', faceitUrl: '' } }).headerRow, 13, 'so is the same name');
+});
+
+test('roster sheet: a paid team fills an empty block first; an empty tab starts at the top', () => {
+  const { grid, call } = setup();
+  grid[12][1] = '';
+  grid[12][4] = '';
+  assert.equal(call('addRosterTeam', { team: PAID_TEAM }).headerRow, 13, "Beta's block had no name, so it is reused");
+  assert.equal(grid[12][1], 'Gamma');
+
+  const empty = [['', '', '', '', '', '', '', '', '']];
+  const fresh = loadScript(empty, {});
+  assert.equal(fresh.call('addRosterTeam', { team: PAID_TEAM }).headerRow, 2);
+  assert.equal(empty[1][1], 'Gamma');
+  assert.equal(fresh.formatCopies.length, 0, 'no template to copy yet');
 });
 
 test('roster sheet: finds a player on any team by SteamID64, FACEIT link or Discord', () => {

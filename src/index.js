@@ -28,6 +28,7 @@ import { createVoiceRooms } from './voiceRooms.js';
 import { createArenaHub } from './arenaHub.js';
 import { createArenaPolls } from './arenaPolls.js';
 import { createPicks } from './picks.js';
+import { createRegistration } from './registrationBot.js';
 import { createVetoBot } from './veto.js';
 import { createReactionRoles, parseMessageLink } from './reactionRoles.js';
 import { FaceitClient } from './faceit.js';
@@ -542,6 +543,8 @@ const vetoBot = createVetoBot({
 });
 // Playoff bracket picks from the website (src/picks.js): /picks, lock reminders, standings.
 const picks = createPicks({ client, config, finishedGames: countFinishedPlayoffGames });
+// Team registration (src/registrationBot.js): /cf registration, the Register panel, the review cards.
+const registration = createRegistration({ client, config, faceit, scheduleSheet, isStaff: (member) => isAdminStaff(member) });
 
 // How many playoff games are finished on FACEIT. The picks leaderboard is checked when this
 // goes up (after every game).
@@ -611,6 +614,8 @@ client.once(Events.ClientReady, async () => {
   await voiceRooms.start().catch((error) => console.error('Join To Create start failed:', error));
   reactionRoles.sync().catch((error) => console.error('Reaction roles catch-up failed:', error));
   picks.start().catch((error) => console.error('Bracket picks start failed:', error));
+  // The Register panel's button turns on at its opening time and off after the close date.
+  registration.start();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -656,6 +661,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     if (interaction.customId?.startsWith('troster_')) {
       await handleTicketRoster(interaction);
+      return;
+    }
+    if (interaction.customId?.startsWith('reg_')) {
+      await registration.handleComponent(interaction);
       return;
     }
     if (interaction.isButton() && /^roster_(done|doneforce|undo|undoyes)(:|$)/.test(interaction.customId || '')) {
@@ -975,6 +984,10 @@ async function handleAdminCommand(interaction) {
     }
     if (subcommand === 'tickets') {
       await postTicketPanel(interaction);
+      return;
+    }
+    if (subcommand === 'registration') {
+      await registration.handleCommand(interaction);
       return;
     }
 
@@ -1567,6 +1580,7 @@ const COMMAND_HELP_LINES = [
   '`/cf auditlog match_id:<optional>` - inspect scheduling and operations decisions.',
   '`/cf forms` - who owes post-cast forms. Pick a caster to see their casts, nudge them or mark a form received, or press Nudge all.',
   '`/cf upcoming` - post the Upcoming Matches list in the community casters channel now, with or without pinging Community Casters.',
+  '`/cf registration action:open season: fee: payment_link: opens: closes: cap: review_channel: rules:` - post the team Register panel in this channel (settings are kept for next season). With `opens:` (e.g. 1/5 7pm ET) teams see the panel now and its button turns on at that time. `action:close` stops sign-ups; `action:status` lists them.',
   '`/cf season action:list|start|rounds|edit|end|delete` - set season dates and each round\'s scheduling window.',
   '`/cf season action:set CSTV password password:<password>` - the password added to every IP sent to casters, as `password "PW"; connect IP:PORT`. `password:none` removes it.',
   '',
@@ -8658,7 +8672,7 @@ function rosterPlayerModalB(wizard) {
   if (need.discordId) fields.push(text('discordIdTyped', 'Their Discord ID (17-20 digits)', values.typedDiscordId, 'Developer Mode → right-click → Copy User ID', 25));
   if (need.manual) {
     fields.push(text('alias', 'In-game name (IGN)', values.alias, 'In-game name', 64));
-    fields.push(text('nationality', 'Nationality', values.nationality, 'e.g. United States', 60));
+    fields.push(text('nationality', 'Nationality (full country name)', values.nationality, 'e.g. United States', 60));
   }
   if (need.manual || need.steamId) fields.push(text('steamId', 'SteamID64', values.steamId, '7656119xxxxxxxxxx', 25));
   return new ModalBuilder().setCustomId(`troster_formB:${wizard.ticketId}`).setTitle('New player: a few more details').addLabelComponents(...fields);

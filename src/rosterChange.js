@@ -2,6 +2,10 @@
 // tab of the Crossfire Player Tracking sheet, removing a player or moving one to a sub slot, and the
 // admins are told to update FACEIT. Pure functions; index.js runs the Discord flow and the sheet calls.
 
+import { countryFromText, countryName, countrySuggestion } from './countries.js';
+
+export { countryName };
+
 // The slots a roster change can use.
 export const ROSTER_SLOT_LABELS = ['Starter 1', 'Starter 2', 'Starter 3', 'Starter 4', 'Starter 5', 'Sub 1', 'Sub 2', 'Coach'];
 
@@ -59,13 +63,16 @@ export function twitterLink(value) {
 // player: { alias, fullName, discord, discordId, twitter, nationality, faceit, hltv, steamId }
 // (twitter is optional; HLTV too for a coach: hltvOptional).
 export function validateNewPlayer(input = {}, { hltvOptional = false } = {}) {
+  // Nationality is always a country's full name: "USA" or "American" is saved as "United States".
+  const typedNationality = String(input.nationality || '').trim();
+  const country = countryFromText(typedNationality);
   const player = {
     twitter: twitterLink(input.twitter),
     alias: String(input.alias || '').trim(),
     fullName: String(input.fullName || '').trim(),
     discord: String(input.discord || '').trim(),
     discordId: input.discordId || null,
-    nationality: String(input.nationality || '').trim(),
+    nationality: country || typedNationality,
     faceit: normalizeLink(input.faceit),
     hltv: normalizeLink(input.hltv),
     steamId: String(input.steamId || '').replace(/\s/g, '')
@@ -75,6 +82,13 @@ export function validateNewPlayer(input = {}, { hltvOptional = false } = {}) {
   if (!player.fullName) errors.push('Full Name is required.');
   if (!player.discord) errors.push('Discord is required: pick the player, or type their Discord ID.');
   if (!player.nationality) errors.push('Nationality is required.');
+  else if (!country) {
+    const suggestion = countrySuggestion(typedNationality);
+    const typed = typedNationality.replace(/`/g, "'").slice(0, 60);
+    errors.push(suggestion
+      ? `Nationality \`${typed}\` isn't a country. Did you mean **${suggestion}**?`
+      : `Nationality \`${typed}\` isn't a country. Type the country's full name, like United States.`);
+  }
   if (!player.faceit) errors.push('FACEIT Profile is required.');
   else if (!/faceit\.com/i.test(player.faceit)) errors.push('FACEIT Profile must be a faceit.com link.');
   if (!player.hltv) {
@@ -296,17 +310,6 @@ export function faceitNicknameFromUrl(url) {
     return decodeURIComponent(match[1]);
   } catch {
     return match[1];
-  }
-}
-
-// "us" -> "United States".
-export function countryName(code) {
-  const text = String(code || '').trim();
-  if (!text) return '';
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'region' }).of(text.toUpperCase()) || text.toUpperCase();
-  } catch {
-    return text.toUpperCase();
   }
 }
 

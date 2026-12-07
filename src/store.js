@@ -53,7 +53,10 @@ function normalizeDb(db) {
     reactionRoleMessages: db.reactionRoleMessages || {},
     picks: db.picks || {},
     vetoSettings: db.vetoSettings || {},
-    arenaHub: db.arenaHub || {}
+    arenaHub: db.arenaHub || {},
+    registrationSettings: db.registrationSettings || {},
+    registrationDrafts: db.registrationDrafts || {},
+    registrations: db.registrations || {}
   };
 }
 
@@ -1064,6 +1067,73 @@ export async function incrementCounter(name) {
 
 export async function getCounter(name) {
   return Number((await snapshot()).counters?.[name] || 0);
+}
+
+// Team registration (src/registrationBot.js): the season's settings, each captain's saved form
+// (keyed by Discord user ID) and the submitted registrations (keyed "reg12").
+export async function getRegistrationSettings() {
+  return (await snapshot()).registrationSettings || {};
+}
+
+export async function saveRegistrationSettings(patch) {
+  return mutateDb((db) => {
+    db.registrationSettings = { ...(db.registrationSettings || {}), ...patch };
+    return { ...db.registrationSettings };
+  });
+}
+
+export async function getRegistrationDraft(userId) {
+  return (await snapshot()).registrationDrafts?.[userId] || null;
+}
+
+// change(draft or null) returns the new draft, or null to delete it.
+export async function updateRegistrationDraft(userId, change) {
+  return mutateDb((db) => {
+    const current = db.registrationDrafts[userId] ? structuredClone(db.registrationDrafts[userId]) : null;
+    const next = change(current);
+    if (!next) {
+      delete db.registrationDrafts[userId];
+      return null;
+    }
+    db.registrationDrafts[userId] = { ...next, updatedAt: new Date().toISOString() };
+    return structuredClone(db.registrationDrafts[userId]);
+  });
+}
+
+// Adds a registration unless conflict(every registration) returns a reason not to. Numbers count up
+// per season (#1, #2, ...); IDs never repeat.
+export async function createRegistrationRecord(fields, conflict = () => null) {
+  return mutateDb((db) => {
+    const reason = conflict(Object.values(db.registrations));
+    if (reason) return { ok: false, error: reason };
+    db.counters = db.counters || {};
+    db.counters.registration = Number(db.counters.registration || 0) + 1;
+    const seasonKey = `registration:${fields.season}`;
+    db.counters[seasonKey] = Number(db.counters[seasonKey] || 0) + 1;
+    const id = `reg${db.counters.registration}`;
+    db.registrations[id] = { ...fields, id, number: db.counters[seasonKey], createdAt: new Date().toISOString() };
+    return { ok: true, registration: structuredClone(db.registrations[id]) };
+  });
+}
+
+export async function getRegistration(id) {
+  return (await snapshot()).registrations?.[id] || null;
+}
+
+// change(registration) returns the new registration, or null to leave it as it is.
+export async function updateRegistration(id, change) {
+  return mutateDb((db) => {
+    const current = db.registrations[id];
+    if (!current) return { registration: null, changed: false };
+    const next = change(structuredClone(current));
+    if (!next) return { registration: structuredClone(current), changed: false };
+    db.registrations[id] = { ...next, id, updatedAt: new Date().toISOString() };
+    return { registration: structuredClone(db.registrations[id]), changed: true };
+  });
+}
+
+export async function listRegistrations({ season = null } = {}) {
+  return Object.values((await snapshot()).registrations || {}).filter((entry) => !season || entry.season === season);
 }
 
 // The Team Info tab as last read: { syncedAt, teams, error }.

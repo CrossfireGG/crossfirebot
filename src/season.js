@@ -243,6 +243,22 @@ export function parseSeasonTime(text) {
   return `${pad(hour)}:${pad(minute)}`;
 }
 
+// An Eastern date and time ('2027-01-05', '19:00') as a timestamp in ms, daylight saving included.
+export function easternTimeToMs(key, time = '00:00', timeZone = SEASON_TIME_ZONE) {
+  const [year, month, day] = String(key).split('-').map(Number);
+  const [hour, minute] = String(time).split(':').map(Number);
+  const target = Date.UTC(year, month - 1, day, hour, minute);
+  const format = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  let guess = target;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const parts = Object.fromEntries(format.formatToParts(new Date(guess)).map((part) => [part.type, Number(part.value)]));
+    const shown = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+    if (shown === target) break;
+    guess += target - shown;
+  }
+  return guess;
+}
+
 export function formatLongDate(key) {
   const [year, month, day] = String(key).split('-').map(Number);
   return `${MONTH_NAMES[month - 1][0].toUpperCase()}${MONTH_NAMES[month - 1].slice(1)} ${day}, ${year}`;
