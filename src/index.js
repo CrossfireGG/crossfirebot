@@ -1580,7 +1580,7 @@ const COMMAND_HELP_LINES = [
   '`/cf auditlog match_id:<optional>` - inspect scheduling and operations decisions.',
   '`/cf forms` - who owes post-cast forms. Pick a caster to see their casts, nudge them or mark a form received, or press Nudge all.',
   '`/cf upcoming` - post the Upcoming Matches list in the community casters channel now, with or without pinging Community Casters.',
-  '`/cf registration` - set up team registration with buttons and forms (channels, season, fee, opening and closing dates, links), then post the Register panel. Or type it all: `/cf registration action:open season: fee: payment_link: opens: closes: cap: review_channel: rules:` - post the team Register panel in this channel (settings are kept for next season). With `opens:` (e.g. 1/5 7pm ET) teams see the panel now and its button turns on at that time. `action:close` stops sign-ups; `action:status` lists them.',
+  '`/cf registration` - set up team registration: one form (season, fee, payment link, opening time, close date), then pick the channels and press Post. Or type it all: `/cf registration action:open season: fee: payment_link: opens: closes: cap: review_channel: rules:` - post the team Register panel in this channel (settings are kept for next season). With `opens:` (e.g. 1/5 7pm ET) teams see the panel now and its button turns on at that time. `action:close` stops sign-ups; `action:status` lists them.',
   '`/cf season action:list|start|rounds|edit|end|delete` - set season dates and each round\'s scheduling window.',
   '`/cf season action:set CSTV password password:<password>` - the password added to every IP sent to casters, as `password "PW"; connect IP:PORT`. `password:none` removes it.',
   '',

@@ -239,9 +239,9 @@ export const commands = [
     .addSubcommand((subcommand) =>
       subcommand
         .setName('registration')
-        .setDescription('Team registration: set it up with buttons and forms, post the Register panel, see sign-ups')
-        .addStringOption((option) => option.setName('action').setDescription('Leave out for the setup panel (buttons and forms)').setRequired(false).addChoices(
-          { name: 'setup (buttons and forms, only you see it)', value: 'setup' },
+        .setDescription('Team registration: fill in one form, pick the channels, post the Register panel')
+        .addStringOption((option) => option.setName('action').setDescription('Leave out for the setup form (then pick channels and Post)').setRequired(false).addChoices(
+          { name: 'setup (one form, then Post; only you see it)', value: 'setup' },
           { name: 'open or update (posts the Register panel in this channel)', value: 'open' },
           { name: 'close (the Register button turns off)', value: 'close' },
           { name: 'status (the sign-ups so far)', value: 'status' }

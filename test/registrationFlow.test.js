@@ -103,7 +103,7 @@ function setup({ now = () => NOW } = {}) {
 const captain = { id: '200000000000000001', username: 'alphacap', bot: false };
 const staff = { id: '200000000000000009', username: 'admin', bot: false };
 
-function interaction({ customId = null, user = captain, values = null, text = {}, users = {}, files = {}, checks = {}, options = {}, channel = null, modal = false, member = null }) {
+function interaction({ customId = null, user = captain, values = null, text = {}, users = {}, files = {}, checks = {}, options = {}, channel = null, modal = false, member = null, fromMessage = false }) {
   const log = { replies: [], updates: [], edits: [], followUps: [], modals: [] };
   const self = {
     customId,
@@ -116,6 +116,7 @@ function interaction({ customId = null, user = captain, values = null, text = {}
     replied: false,
     log,
     isMessageComponent: () => !modal && Boolean(customId),
+    isFromMessage: () => fromMessage,
     async reply(payload) { self.replied = true; log.replies.push(payloadJson(payload)); },
     async update(payload) { self.replied = true; log.updates.push(payloadJson(payload)); },
     async deferUpdate() { self.deferred = true; },
@@ -612,7 +613,7 @@ test('registration: posted before it opens, the Register button turns on at the 
   assert.deepEqual([button().disabled, button().label], [false, 'Register Your Team']);
 });
 
-test('registration: staff set it up by clicking: menus, buttons and forms, then Post', async () => {
+test('registration: staff set it up with one form, the channel menus, then Post', async () => {
   const { registration, channels } = setup();
   channels.signups = makeChannel('signups');
   await store.saveRegistrationSettings({ season: null, open: false, panelChannelId: null, panelMessageId: null, opensAt: null, closesOn: null, fee: '', paymentLink: '', cap: null, reviewChannelId: null, rulesUrl: '', vrsUrl: '' });
@@ -626,16 +627,20 @@ test('registration: staff set it up by clicking: menus, buttons and forms, then 
     return event;
   };
 
-  // /cf registration with nothing after it: the setup panel, only for this person.
+  // /cf registration with nothing after it pops up one form: what changes each season.
   const command = as({ channel: channels.review, options: {} });
   await registration.handleCommand(command);
-  assert.equal(command.log.deferReply.ephemeral, true);
-  shown = command.log.edits[0];
+  assert.deepEqual(command.log.modals[0].components.map((entry) => entry.component.custom_id), ['season', 'fee', 'paymentLink', 'opens', 'closes']);
+  assert.equal(command.log.modals[0].title, 'Registration setup');
+  const first = await click({ customId: 'reg_setm_main', modal: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', opens: 'whenever', closes: '1/15' } });
+  assert.equal(first.log.deferReply.ephemeral, true, 'the setup panel, only for this person');
   assert.equal(shown.embeds[0].title, '📝 Registration setup');
   assert.match(shown.embeds[0].description, /\*\*Live now:\*\* nothing yet/);
-  assert.deepEqual(ids(shown), [['reg_set_where'], ['reg_set_review'], ['reg_set_details', 'reg_set_dates', 'reg_set_links'], ['reg_set_post', 'reg_set_list']]);
-  assert.equal(shown.components[3].components[0].disabled, true, 'no season or review channel yet');
+  assert.deepEqual(ids(shown), [['reg_set_where'], ['reg_set_review'], ['reg_set_main', 'reg_set_more'], ['reg_set_post', 'reg_set_list', 'reg_set_undo']]);
   assert.equal(shown.components[0].components[0].type, 8, 'a channel menu');
+  assert.match(shown.embeds[0].description, /⚠️ Couldn't read \*\*Sign-ups open at\*\* "whenever"/);
+  assert.match(shown.embeds[0].description, /⚠️ Give the review channel \(the second menu\)/);
+  assert.equal(shown.components[3].components[0].disabled, true, "Post stays off while something's wrong");
 
   // The menus pick the channels.
   await click({ customId: 'reg_set_where', values: ['signups'] });
@@ -644,16 +649,14 @@ test('registration: staff set it up by clicking: menus, buttons and forms, then 
   assert.match(shown.embeds[0].description, /\*\*Review channel:\*\* <#review>/);
   assert.deepEqual(shown.components[0].components[0].default_values, [{ id: 'signups', type: 'channel' }]);
 
-  // The buttons open forms, filled in with what's set.
-  const details = await click({ customId: 'reg_set_details' });
-  assert.deepEqual(details.log.modals[0].components.map((entry) => entry.component.custom_id), ['season', 'fee', 'paymentLink', 'cap']);
-  await click({ customId: 'reg_setm_details', modal: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', cap: '32' } });
-  await click({ customId: 'reg_setm_dates', modal: true, text: { opens: 'whenever', closes: '1/15' } });
-  assert.match(shown.embeds[0].description, /⚠️ Couldn't read `opens:` "whenever"/);
-  assert.equal(shown.components[3].components[0].disabled, true, "Post stays off while something's wrong");
-  await click({ customId: 'reg_setm_dates', modal: true, text: { opens: '12/7 7pm', closes: '1/15/2027' } });
-  const dates = await click({ customId: 'reg_set_dates' });
-  assert.deepEqual(dates.log.modals[0].components.map((entry) => entry.component.value), ['12/7/2026 7:00 PM', '1/15/2027']);
+  // The form again from the panel, filled in with what's set; and More options.
+  const again = await click({ customId: 'reg_set_main' });
+  assert.deepEqual(again.log.modals[0].components.map((entry) => entry.component.value), ['Crossfire Season 16', '$200 per team', 'https://paypal.me/cf', undefined, '1/15/2027']);
+  await click({ customId: 'reg_setm_main', modal: true, fromMessage: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', opens: '12/7 7pm', closes: '1/15/2027' } });
+  const more = await click({ customId: 'reg_set_more' });
+  assert.deepEqual(more.log.modals[0].components.map((entry) => entry.component.custom_id), ['cap', 'rulesUrl', 'vrsUrl']);
+  await click({ customId: 'reg_setm_more', modal: true, fromMessage: true, text: { cap: '32', rulesUrl: '', vrsUrl: '' } });
+  assert.doesNotMatch(shown.embeds[0].description, /⚠️/);
   assert.match(shown.embeds[0].description, /✏️ \*\*Changed here, not live yet:\*\* season, fee, payment link, cap, opening time, close date, review channel\. Press \*\*Post the panel\*\*/);
   assert.equal(channels.signups.sent.length, 0, 'nothing is live before Post');
 
@@ -669,7 +672,7 @@ test('registration: staff set it up by clicking: menus, buttons and forms, then 
   assert.equal(shown.components[3].components[0].label, 'Update the panel');
 
   // A change, then Update: the same message is edited.
-  await click({ customId: 'reg_setm_details', modal: true, text: { season: 'Crossfire Season 16', fee: '$250 per team', paymentLink: 'https://paypal.me/cf', cap: '32' } });
+  await click({ customId: 'reg_setm_main', modal: true, fromMessage: true, text: { season: 'Crossfire Season 16', fee: '$250 per team', paymentLink: 'https://paypal.me/cf', opens: '12/7/2026 7:00 PM', closes: '1/15/2027' } });
   assert.match(shown.embeds[0].description, /not live yet:\*\* fee\./);
   assert.ok(ids(shown)[3].includes('reg_set_undo'));
   await click({ customId: 'reg_set_post' });

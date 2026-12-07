@@ -1193,19 +1193,35 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     return { embeds: [new EmbedBuilder().setTitle('📝 Registration').setDescription(text.slice(0, 4096)).setColor(0x5865f2)], allowedMentions: noPings };
   }
 
-  // --- The setup panel: /cf registration on its own ---------------------------------------------
-  // Staff set registration up by clicking: two menus pick the channels, three buttons open forms
-  // (season, fee and cap; opening and closing; links), and Post puts it all live. The changes wait
-  // here, per person, until Post (or until the bot restarts).
+  // --- The setup form and panel: /cf registration on its own ------------------------------------
+  // `/cf registration` pops up one form with what changes each season (season, fee, payment link,
+  // opening time, close date), filled in with what's set. Sending it shows the setup panel: the
+  // summary, two menus for the channels (kept from last time), More options (cap, rules, VRS) and
+  // Post, which puts it all live. Changes wait here, per person, until Post (or a bot restart).
+  // A Discord form holds five boxes at most, hence the second form.
   const setups = new Map(); // userId -> { options, channelId, commandChannelId }
 
   async function showSetup(interaction) {
-    await interaction.deferReply({ ephemeral: true });
     // Options typed with the command start the setup off.
     const typed = Object.fromEntries(Object.entries(commandOptions(interaction)).filter(([, value]) => value != null));
     setups.set(interaction.user.id, { options: typed, channelId: null, commandChannelId: interaction.channelId || interaction.channel?.id || null });
-    await interaction.editReply(await setupPayload(interaction.user.id));
+    await interaction.showModal(await setupModal(interaction.user.id, 'reg_set_main'));
   }
+
+  async function setupModal(userId, kind) {
+    const form = SETUP_FORMS[kind];
+    const values = await setupFormValuesFor(userId);
+    return new ModalBuilder().setCustomId(kind.replace('reg_set_', 'reg_setm_')).setTitle(form.title).addLabelComponents(
+      ...form.fields.map(([id, label, options]) => textInput(id, label, { ...options, value: values[id] }))
+    );
+  }
+
+  // The settings' messages name the /cf options; the setup panel names its boxes and menus.
+  const SETUP_WORDS = [
+    ['`season:`', 'the season name'], ['`review_channel:`', 'the review channel (the second menu)'], ['`opens:`', '**Sign-ups open at**'],
+    ['`closes:`', '**Last day to register**'], ['`payment_link:`', '**Payment link**'], ['`rules:`', '**Rules link**'], ['`vrs_standings:`', '**VRS standings link**']
+  ];
+  const setupWords = (text) => SETUP_WORDS.reduce((out, [from, to]) => out.split(from).join(to), String(text));
 
   async function setupPayload(userId, notice = null) {
     const setup = setups.get(userId);
@@ -1230,7 +1246,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       '',
       `**Panel channel:** ${targetId ? `<#${targetId}>` : 'pick one below'}`,
       ...settingsLines(preview, now()),
-      ...(plan.errors.length ? ['', ...plan.errors.map((error) => `⚠️ ${error}`)] : [])
+      ...(plan.errors.length ? ['', ...plan.errors.map((error) => `⚠️ ${setupWords(error)}`)] : [])
     ].join('\n');
     const channelMenu = (id, placeholder, current) => {
       const menu = new ChannelSelectMenuBuilder().setCustomId(id).setPlaceholder(placeholder).setChannelTypes(ChannelType.GuildText);
@@ -1244,9 +1260,8 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         channelMenu('reg_set_where', 'Post the Register panel in…', targetId),
         channelMenu('reg_set_review', 'Staff review sign-ups in…', preview.reviewChannelId),
         row(
-          button('reg_set_details', 'Season, fee & cap', ButtonStyle.Primary, { emoji: '📝' }),
-          button('reg_set_dates', 'Opening & closing', ButtonStyle.Primary, { emoji: '🗓️' }),
-          button('reg_set_links', 'Rules & VRS links', ButtonStyle.Secondary, { emoji: '🔗' })
+          button('reg_set_main', 'Edit season, fee & dates', ButtonStyle.Primary, { emoji: '📝' }),
+          button('reg_set_more', 'More: cap, rules, VRS', ButtonStyle.Secondary, { emoji: '⚙️' })
         ),
         row(
           button('reg_set_post', postLabel, ButtonStyle.Success, { disabled: !plan.ok || !targetId }),
@@ -1260,25 +1275,20 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   }
 
   const SETUP_FORMS = {
-    reg_set_details: {
-      title: 'Season, fee & cap',
+    reg_set_main: {
+      title: 'Registration setup',
       fields: [
         ['season', 'Season name', { placeholder: 'Crossfire Season 8', max: 60, description: 'A new name starts a new season: sign-ups count from #1 and get new sheet tabs.' }],
         ['fee', 'Entry fee, as teams see it', { placeholder: '$200 per team + $8 PayPal fee', required: false }],
         ['paymentLink', 'Payment link', { placeholder: 'https://www.paypal.com/ncp/payment/…', required: false, max: 300, description: 'DMed to each team when staff accept it.' }],
-        ['cap', 'Team cap', { placeholder: 'e.g. 32 (blank = no cap)', required: false, max: 3 }]
-      ]
-    },
-    reg_set_dates: {
-      title: 'Opening & closing',
-      fields: [
         ['opens', 'Sign-ups open at (Eastern time)', { placeholder: 'e.g. 1/5 7pm (blank = open as soon as it is posted)', required: false, max: 60, description: 'Teams see the panel before this; its button turns on at this time.' }],
         ['closes', 'Last day to register', { placeholder: 'e.g. 1/15 (blank = no end date)', required: false, max: 30, description: 'Sign-ups stop at the end of this day, Eastern time.' }]
       ]
     },
-    reg_set_links: {
-      title: 'Rules & VRS links',
+    reg_set_more: {
+      title: 'More options',
       fields: [
+        ['cap', 'Team cap', { placeholder: 'e.g. 32 (blank = no cap)', required: false, max: 3, description: 'The panel shows Teams paid: X/cap.' }],
         ['rulesUrl', 'Rules link', { placeholder: 'https://…', required: false, max: 300, description: 'A button on the panel and the form.' }],
         ['vrsUrl', 'VRS standings link', { placeholder: 'https://…', required: false, max: 300, description: 'For the VRS team question.' }]
       ]
@@ -1302,19 +1312,18 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       await respond(interaction, { content: 'This setup is out of date (the bot restarted). Run `/cf registration` again.', embeds: [], components: [] });
       return;
     }
-    const form = SETUP_FORMS[kind];
-    if (form) {
-      const values = await setupFormValuesFor(userId);
-      await interaction.showModal(new ModalBuilder().setCustomId(kind.replace('reg_set_', 'reg_setm_')).setTitle(form.title).addLabelComponents(
-        ...form.fields.map(([id, label, options]) => textInput(id, label, { ...options, value: values[id] }))
-      ));
+    if (SETUP_FORMS[kind]) {
+      await interaction.showModal(await setupModal(userId, kind));
       return;
     }
     if (kind === 'reg_set_list') {
       await interaction.reply({ ...(await signUpsPayload()), ephemeral: true });
       return;
     }
-    await interaction.deferUpdate();
+    // The first form comes straight from the command, so its answer is a new private message;
+    // everything else changes the setup panel it came from.
+    if (kind.startsWith('reg_setm_') && !interaction.isFromMessage?.()) await interaction.deferReply({ ephemeral: true });
+    else await interaction.deferUpdate();
     let notice = null;
     if (kind.startsWith('reg_setm_')) {
       const fields = SETUP_FORMS[kind.replace('reg_setm_', 'reg_set_')]?.fields || [];
