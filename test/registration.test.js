@@ -19,7 +19,6 @@ import {
   playersMissingFromFaceitTeam,
   publicRegistrationBlock,
   publicRegistrationBlocks,
-  readHltvOrBirth,
   registrationActions,
   registrationCard,
   registrationConflict,
@@ -34,6 +33,8 @@ import {
   settingsLines,
   setupFormValues,
   setupOptionsFromForm,
+  spreadsheetIdFromUrl,
+  teamListFields,
   teamProblems,
   validateTeam,
   wizardView
@@ -123,7 +124,7 @@ test('registration settings: opens: sets when sign-ups start; now clears it; it 
 test('setup forms: boxes start filled in, and only the boxes changed become options', () => {
   const settings = { season: 'S8', fee: '$200', cap: 32, opensAt: '2026-12-08T00:00:00.000Z', closesOn: '2027-01-15', rulesUrl: 'https://rules.example' };
   const before = setupFormValues(settings, NOW);
-  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027', rulesUrl: 'https://rules.example', vrsUrl: '' });
+  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '' });
   assert.equal(parseOpensAt(before.opens, NOW), Date.parse(settings.opensAt), 'the shown time reads back the same');
   const past = setupFormValues(settings, Date.parse('2027-02-01T00:00:00Z'));
   assert.deepEqual([past.opens, past.closes], ['', ''], 'times already passed start empty');
@@ -132,6 +133,13 @@ test('setup forms: boxes start filled in, and only the boxes changed become opti
   assert.deepEqual(settingsChanges({ fee: '$200', cap: 32 }, { fee: '$250', cap: 32, opensAt: 'x' }), ['fee', 'opening time']);
   assert.match(planRegistrationSettings({ season: 'S8', reviewChannelId: '1' }, { cap: 'lots' }, { now: NOW }).errors[0], /team cap must be a number/);
   assert.equal(planRegistrationSettings({ season: 'S8', reviewChannelId: '1', cap: 32 }, { cap: '0' }, { now: NOW }).settings.cap, null);
+  // The VRS date: teams give their VRS team as of it.
+  const dated = planRegistrationSettings({ season: 'S8', reviewChannelId: '1' }, { vrsDate: '1/5/2027' }, { now: NOW }).settings;
+  assert.deepEqual([dated.vrsDate, setupFormValues(dated, NOW).vrsDate], ['2027-01-05', '1/5/2027']);
+  assert.ok(settingsLines(dated, NOW).includes('**VRS date:** January 5, 2027 (teams give their VRS team as of this date)'));
+  assert.match(panelCard({ ...dated, open: true }, {}, NOW).fields[0].value, /VRS team \(as of January 5, 2027\) and logo \(PNG, at least 500 × 500 pixels, transparent background\)/);
+  assert.equal(planRegistrationSettings(dated, { vrsDate: 'none' }, { now: NOW }).settings.vrsDate, null);
+  assert.match(planRegistrationSettings(dated, { vrsDate: 'soon' }, { now: NOW }).errors[0], /Couldn't read `vrs_date:` "soon"/);
 });
 
 test('registration before its opening time: the panel is up with a countdown, the button is off', () => {
@@ -149,7 +157,7 @@ test('registration before its opening time: the panel is up with a countdown, th
   assert.ok(panel.description.startsWith('Captains: the button below turns on when registration opens.'));
   assert.ok(panel.description.includes(`🗓️ Registration opens **<t:${unix}:F> (<t:${unix}:R>)**.\nRegistration closes at the end of **January 15, 2027** (ET).`));
   assert.doesNotMatch(panel.description, /🔒/);
-  assert.equal(panel.fields.length, 4, 'teams can see what the form asks for and get ready');
+  assert.deepEqual(panel.fields.map((field) => field.name).slice(0, 4), ['Team', 'Starting 5', 'Subs and coach', 'Good to know'], 'teams can see what the form asks for and get ready');
   const after = panelCard(settings, {}, Date.parse(opensAt));
   assert.deepEqual([after.open, after.upcoming, after.buttonLabel], [true, false, 'Register Your Team']);
   assert.doesNotMatch(after.description, /opens/);
@@ -319,41 +327,33 @@ test('date of birth: typed many ways, saved one way; nonsense, the future and tw
     assert.deepEqual(parseBirthDate(typed, NOW), { ok: true, iso: '2007-03-14' }, typed);
   }
   assert.equal(parseBirthDate('03/04/2007', NOW).iso, '2007-03-04', 'month first when either way works');
-  assert.equal(parseBirthDate('', NOW).error, 'Date of birth is required for a player with no HLTV profile.');
+  assert.equal(parseBirthDate('', NOW).error, 'Date of birth is missing. Type it as MM/DD/YYYY, like 03/14/2007.');
   assert.match(parseBirthDate('03/14/07', NOW).error, /`03\/14\/07` isn't a date the bot can read\. Type it as MM\/DD\/YYYY/);
   assert.match(parseBirthDate('yesterday', NOW).error, /isn't a date the bot can read/);
   assert.match(parseBirthDate('02/30/2007', NOW).error, /`02\/30\/2007` isn't a real date/);
   assert.match(parseBirthDate('13/13/2007', NOW).error, /isn't a real date/);
   assert.match(parseBirthDate('01/01/2030', NOW).error, /is in the future/);
   assert.match(parseBirthDate('01/01/1900', NOW).error, /too long ago/);
-  // The player form's one box: an HLTV link, or a date of birth.
-  assert.deepEqual(readHltvOrBirth('https://www.hltv.org/player/1/p1', NOW), { ok: true, hltv: 'https://www.hltv.org/player/1/p1', dob: '' });
-  assert.deepEqual(readHltvOrBirth('hltv.org/player/1/p1', NOW), { ok: true, hltv: 'hltv.org/player/1/p1', dob: '' });
-  assert.deepEqual(readHltvOrBirth('3/14/2007', NOW), { ok: true, hltv: '', dob: '2007-03-14' });
-  assert.match(readHltvOrBirth('n/a', NOW).error, /^HLTV link or date of birth is missing\./);
-  assert.match(readHltvOrBirth('', NOW).error, /is missing/);
-  assert.match(readHltvOrBirth('s1mple', NOW).error, /^`s1mple` isn't an HLTV link or a date of birth\./);
-  assert.match(readHltvOrBirth('3/14/07', NOW).error, /^Date of birth `3\/14\/07` isn't a date the bot can read/);
   assert.equal(birthDateText('2007-03-14'), '03/14/2007');
   assert.equal(birthDateText('3/14'), '3/14', 'what was typed, when it is not a date');
   assert.equal(birthDateText(undefined), '');
 });
 
-test('a player with no HLTV: date of birth on the form and the sheet, never on the staff card', () => {
+test('dates of birth: on the form and the staff sheet, never on the staff card or the public tab', () => {
   const draft = fullDraft();
   draft.players[1] = player(2, { dob: '2007-03-14' });
-  draft.players[2] = player(3, { hltv: 'https://www.hltv.org/player/3/p3' });
-  assert.match(wizardView(draft, {}).description, /\*\*Starter 2\*\* · p2 \(Player 2\) · [^\n]* · SteamID64 76561198000000002 · no HLTV, born 03\/14\/2007\n/);
+  draft.players[2] = player(3, { hltv: 'https://www.hltv.org/player/3/p3', dob: '2006-01-02' });
+  assert.match(wizardView(draft, {}).description, /\*\*Starter 2\*\* · p2 \(Player 2\) · [^\n]* · born 03\/14\/2007 · SteamID64 76561198000000002 · no HLTV\n/);
   const registration = { ...buildRegistration(draft, { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 5 };
   const { rows } = registrationBlock(registration);
   const dobColumn = rows[2].indexOf('Date of Birth');
   assert.equal(rows[4][dobColumn], '03/14/2007', 'Starter 2, on the registrations tab');
-  assert.equal(rows[5][dobColumn], '', 'Starter 3 has an HLTV profile');
+  assert.equal(rows[5][dobColumn], '01/02/2006', 'with an HLTV profile too');
   assert.ok(!JSON.stringify(publicRegistrationBlock(registration)).includes('2007'), 'never on the public tab');
   const card = registrationCard(registration).description;
-  assert.match(card, /\*\*Starter 2\*\* · [^\n]* · no HLTV \(date of birth on the sheet\)/);
+  assert.match(card, /\*\*Starter 2\*\* · [^\n]* · no HLTV/);
   assert.match(card, /\*\*Starter 3\*\* · [^\n]* · \[HLTV\]\(https:\/\/www\.hltv\.org\/player\/3\/p3\)/);
-  assert.doesNotMatch(card, /2007|03\/14/, 'not in Discord');
+  assert.doesNotMatch(card, /2007|03\/14|2006/, 'not in Discord');
   assert.match(card, /Emails, dates of birth, Discord IDs and SteamID64s are on the registrations tab/);
   assert.equal(rosterTeamFromRegistration(registration).players[1].dob, undefined, 'not on the roster tab');
 });
@@ -374,7 +374,7 @@ test('cards: buttons follow the status; the panel counts paid teams against the 
   const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'r1', registrantName: 'manager', nowIso: '2026-12-05T17:00:00.000Z' }), id: 'reg1', number: 4, notes: ['Not on the FACEIT team yet: p2'] };
   const card = registrationCard(registration);
   assert.equal(card.title, '📝 #4 · Alpha');
-  assert.match(card.description, /Registered by:\*\* <@r1>/);
+  assert.match(card.description, /Submitted by:\*\* <@r1> \(manager\)/);
   assert.match(card.description, /⚠️ Not on the FACEIT team yet: p2/);
   assert.doesNotMatch(card.description, /pay@example\.com|cap@example\.com/, 'emails stay on the sheet');
   assert.equal(card.thumbnail, 'https://drive.google.com/thumbnail?id=LOGO&sz=w256');
@@ -384,13 +384,27 @@ test('cards: buttons follow the status; the panel counts paid teams against the 
   assert.equal(panel.footer, 'Teams paid: 1/48');
   assert.match(panel.description, /closes at the end of \*\*January 15, 2027\*\*/);
   assert.ok(panel.description.includes('Entry is **$200**.') && panel.description.includes('Spots are limited to **48 teams**.'));
-  assert.equal(panel.fields.length, 4);
+  assert.equal(panel.fields.length, 5, 'what the form asks for, and the registered teams');
   assert.ok(panel.fields.every((field) => field.name.length <= 256 && field.value.length <= 1024));
-  assert.deepEqual(panelCard({ season: 'S8', open: false }, counts, NOW).fields, [], 'nothing to fill in once closed');
+  assert.deepEqual(panelCard({ season: 'S8', open: false }, counts, NOW).fields.map((field) => field.name), ['Registered teams (0) · 💰 paid · ✅ accepted · 🕒 waitlist'], 'once closed, only the list');
   assert.equal(panelCard({ season: 'S8', open: false }, counts, NOW).open, false);
   for (const option of agreementOptions({ season: 'S'.repeat(120), fee: 'F'.repeat(120), rulesUrl: 'https://rules.example' })) {
     assert.ok(option.label.length <= 100 && (!option.description || option.description.length <= 100));
   }
+});
+
+test('the panel lists registered teams: status and name, in sign-up order, in columns', () => {
+  const team = (number, status, name = `Team ${number}`) => ({ season: 'S8', number, status, team: { name } });
+  const fields = teamListFields([team(2, 'paid', 'Bravo_Six'), team(1, 'waitlist', 'Alpha'), team(3, 'declined'), team(4, 'withdrawn'), team(5, 'accepted'), { ...team(6, 'paid'), season: 'S7' }], 'S8');
+  assert.deepEqual(fields, [{ name: 'Registered teams (3) · 💰 paid · ✅ accepted · 🕒 waitlist', value: '🕒 Alpha\n💰 Bravo\\_Six\n✅ Team 5', inline: false }], 'declined, withdrawn and other seasons are left out');
+  const many = teamListFields(Array.from({ length: 50 }, (_, i) => team(i + 1, 'waitlist')), 'S8');
+  assert.equal(many.length, 3);
+  assert.ok(many.every((field) => field.inline && field.value.split('\n').length <= 15 && field.value.length <= 1024));
+  assert.equal(many[2].value.split('\n').at(-1), '…and 6 more');
+  assert.equal(many[1].name, '​');
+  assert.equal(spreadsheetIdFromUrl('https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/edit#gid=0'), '1AbCdEfGhIjKlMnOpQrStUvWxYz012345');
+  assert.equal(spreadsheetIdFromUrl('https://docs.google.com/spreadsheets/d/e/2PACX-1vSomething/pubhtml'), null, 'a Publish to web link');
+  assert.equal(spreadsheetIdFromUrl('https://example.com'), null);
 });
 
 test('players not on the FACEIT team yet', () => {

@@ -17,7 +17,7 @@ const circle = (size, outside) => writePng(size, size, (x, y) => ((x - size / 2)
 const GOOD_LOGO = circle(1000, [0, 0, 0, 0]);
 const LOGOS = {
   'https://cdn.example/logo.png': GOOD_LOGO,
-  'https://cdn.example/small-white.png': circle(500, [255, 255, 255, 255]),
+  'https://cdn.example/small-white.png': circle(300, [255, 255, 255, 255]),
   'https://cdn.example/white.png': circle(1000, [255, 255, 255, 255]),
   'https://cdn.example/broken.png': Buffer.from('not really a png')
 };
@@ -59,8 +59,35 @@ function setup({ now = () => NOW } = {}) {
   const role = { id: 'role-captain', name: 'Team Captain' };
   const roleCache = new Map([[role.id, role]]);
   roleCache.find = (fn) => [...roleCache.values()].find(fn);
+  const participant = { id: 'role-participant', name: 'Season Participant' };
+  roleCache.set(participant.id, participant);
+  // The server: playerUser(n) accounts (user<n>) are members unless listed in `absent`; anyone else joins with join().
   const members = new Map();
-  const guild = { id: 'g1', roles: { fetch: async () => roleCache, cache: roleCache }, members: { fetch: async (id) => { if (!members.has(id)) throw new Error('Unknown Member'); return members.get(id); } } };
+  const absent = new Set();
+  const guild = { id: 'g1' };
+  const join = (user) => {
+    const cache = new Set();
+    const member = { id: user.id, user, guild, roles: { cache, add: async (given) => { for (const one of [given].flat()) cache.add(one.id); } } };
+    members.set(user.id, member);
+    return member;
+  };
+  const known = (n) => (absent.has(`user${n}`) ? null : members.get(playerUser(n).id) || join(playerUser(n)));
+  Object.assign(guild, {
+    roles: { fetch: async (id) => (id ? roleCache.get(id) || null : roleCache), cache: roleCache, create: async ({ name }) => { const made = { id: `role-${name}`, name }; roleCache.set(made.id, made); return made; } },
+    members: {
+      fetch: async (id) => {
+        const n = String(id).match(/^30000000000000000(\d+)$/)?.[1];
+        const member = members.get(id) || (n ? known(n) : null);
+        if (!member) throw new Error('Unknown Member');
+        return member;
+      },
+      search: async ({ query }) => {
+        const n = String(query).match(/^user(\d+)$/)?.[1];
+        if (n) known(n);
+        return new Map([...members].filter(([, member]) => String(member.user?.username || '').includes(query)));
+      }
+    }
+  });
   const client = {
     channels: { fetch: async (id) => channels[id] || null },
     users: { fetch: async (id) => ({ send: async (payload) => { dms.push({ id, content: payload.content }); } }) },
@@ -89,6 +116,7 @@ function setup({ now = () => NOW } = {}) {
     rosterSheetName: 'Roster Tracking',
     rosterLinkLabel: '…',
     teamCaptainRoleName: 'Team Captain',
+    seasonParticipantRoleName: 'Season Participant',
     discordGuildId: 'g1'
   };
   // The logo download (Discord's CDN): LOGOS by URL.
@@ -97,7 +125,7 @@ function setup({ now = () => NOW } = {}) {
     return { ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) };
   };
   const registration = createRegistration({ client, config, faceit, scheduleSheet, isStaff: (member) => Boolean(member?.staff), now });
-  return { registration, channels, dms, sheet, members, role };
+  return { registration, channels, dms, sheet, members, role, participant, roleCache, absent, join };
 }
 
 const captain = { id: '200000000000000001', username: 'alphacap', bot: false };
@@ -143,18 +171,25 @@ const lastShown = (event) => event.log.edits.at(-1) || event.log.updates.at(-1) 
 const buttonIds = (payload) => payload.components.flatMap((row) => row.components).map((component) => component.custom_id);
 const playerUser = (n) => ({ id: `30000000000000000${n}`, username: `user${n}`, bot: false });
 
-// Adds a player. hltv is the "HLTV link or date of birth" box.
-async function addPlayer(registration, slot, n, { nickname = `p${n}`, user = playerUser(n), by = captain, hltv = `https://www.hltv.org/player/${n}/${nickname}` } = {}) {
+// Adds a player through both pages: page 1 (full name, IGN, nationality, date of birth), Next, then
+// page 2 (Discord, HLTV, FACEIT, SteamID64, Twitter). When page 1 is refused, `shown` is that answer.
+async function addPlayer(registration, slot, n, { nickname = `p${n}`, user = playerUser(n), by = captain, hltv = `https://www.hltv.org/player/${n}/${nickname}`, fullName = `Player ${n}`, alias = nickname, nationality = 'United States', dob = '01/02/2005', steamId = '', twitter = '' } = {}) {
   const open = interaction({ customId: 'reg_slot', values: [String(slot)], user: by });
   await registration.handleComponent(open);
-  assert.equal(open.log.modals.length, 1, 'the player form opens');
-  const submit = interaction({ customId: `reg_player:${slot}`, modal: true, user: by, text: { faceit: `https://www.faceit.com/en/players/${nickname}`, fullName: `Player ${n}`, hltv, twitter: '' }, users: { discordUser: [user] } });
+  assert.equal(open.log.modals.length, 1, 'page 1 opens');
+  const pageOne = interaction({ customId: `reg_player:${slot}`, modal: true, user: by, text: { fullName, alias, nationality, dob } });
+  await registration.handleComponent(pageOne);
+  if (!buttonIds(lastShown(pageOne)).includes(`reg_p2:${slot}`)) return { open, pageOne, shown: lastShown(pageOne) };
+  const next = interaction({ customId: `reg_p2:${slot}`, user: by });
+  await registration.handleComponent(next);
+  assert.equal(next.log.modals.length, 1, 'page 2 opens');
+  const submit = interaction({ customId: `reg_player2:${slot}`, modal: true, user: by, text: { discord: user.username, hltv, faceit: `https://www.faceit.com/en/players/${nickname}`, steamId, twitter } });
   await registration.handleComponent(submit);
-  return { open, submit, shown: lastShown(submit) };
+  return { open, pageOne, next, submit, shown: lastShown(submit) };
 }
 
 test('registration: open, fill in the form, submit, accept, mark paid', async () => {
-  const { registration, channels, dms, sheet, members, role } = setup();
+  const { registration, channels, dms, sheet, members, role, participant, roleCache, join } = setup();
 
   // Staff open registration in the panel channel.
   const open = interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 8', fee: '$200 per team + $8 PayPal fee', payment_link: 'https://paypal.me/crossfire', closes: '1/15', cap: 48, review_channel: { id: 'review' } } });
@@ -168,7 +203,8 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   const panel = channels.panel.sent[0];
   assert.equal(panel.payload.embeds[0].title, 'Crossfire Season 8 Registration');
   assert.ok(panel.payload.embeds[0].description.startsWith('Captains: click the button below and fill out the form. Entry is **$200 per team + $8 PayPal fee**.'));
-  assert.deepEqual(panel.payload.embeds[0].fields.map((field) => field.name), ['Team', 'Starting 5', 'Subs and coach', 'Good to know']);
+  assert.deepEqual(panel.payload.embeds[0].fields.map((field) => field.name), ['Team', 'Starting 5', 'Subs and coach', 'Good to know', 'Registered teams (0) · 💰 paid · ✅ accepted · 🕒 waitlist']);
+  assert.equal(panel.payload.embeds[0].fields[4].value, 'None yet.');
   assert.equal(panel.payload.embeds[0].footer.text, 'Teams paid: 0/48');
   assert.deepEqual(buttonIds(panel.payload), ['reg_start']);
   assert.equal(panel.payload.components[0].components[0].label, 'Register Your Team');
@@ -208,7 +244,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   assert.equal(sheet.logos[0].base64, GOOD_LOGO.toString('base64'));
   assert.equal(sheet.logos[0].mimeType, 'image/png');
 
-  // Five starters, each filled in from FACEIT.
+  // Five starters, two forms each.
   for (let n = 1; n <= 5; n += 1) {
     const { shown } = await addPlayer(registration, n - 1, n);
     assert.match(shown.content, new RegExp(`Starter ${n}:\\*\\* p${n} \\(Player ${n}\\)`));
@@ -216,17 +252,13 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   // The same Discord account twice is refused.
   const twice = await addPlayer(registration, 5, 6, { user: playerUser(1) });
   assert.match(twice.shown.content, /can only be on one roster/);
-  assert.deepEqual(buttonIds(twice.shown), ['reg_edit:5', 'reg_back']);
-  // A sub with no Steam account on FACEIT types their SteamID64 on page 2.
+  assert.deepEqual(buttonIds(twice.shown), ['reg_edit:5', 'reg_p2:5', 'reg_back']);
+  // A sub with no Steam account on FACEIT: their SteamID64 must be typed on page 2.
   const sub = await addPlayer(registration, 5, 6, { nickname: 'nosteam' });
-  assert.match(sub.shown.content, /no Steam account linked/);
-  const pageTwo = interaction({ customId: 'reg_p2:5' });
-  await registration.handleComponent(pageTwo);
-  assert.deepEqual(pageTwo.log.modals[0].components.map((entry) => entry.component.custom_id), ['steamId']);
-  const typed = interaction({ customId: 'reg_player2:5', modal: true, text: { steamId: '76561198000000066' } });
-  await registration.handleComponent(typed);
-  assert.match(lastShown(typed).content, /Sub 1:\*\* nosteam/);
-  assert.equal(lastShown(typed).embeds[0].color, 0x2ecc71, 'complete');
+  assert.match(sub.shown.content, /no Steam account linked, so type their SteamID64/);
+  const typed = await addPlayer(registration, 5, 6, { nickname: 'nosteam', steamId: '76561198000000066' });
+  assert.match(typed.shown.content, /Sub 1:\*\* nosteam/);
+  assert.equal(typed.shown.embeds[0].color, 0x2ecc71, 'complete');
 
   // Review & submit: emails, captain, the two boxes.
   const review = interaction({ customId: 'reg_review' });
@@ -281,7 +313,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   assert.match(sheet.rows.at(-1).logLine, / · #1 Alpha · Accepted · by /);
 
   // Mark paid: onto the roster tab, captain role, panel count.
-  members.set(captain.id, { id: captain.id, roles: { cache: new Set(), add: async (given) => { members.get(captain.id).roles.cache.add(given.id); } } });
+  join(captain);
   const paid = interaction({ customId: `reg_paid:${saved.id}`, user: staff, member: { staff: true } });
   await registration.handleComponent(paid);
   assert.equal(sheet.roster[0].team.teamName, 'Alpha');
@@ -293,10 +325,18 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   );
   assert.match(paid.log.followUps[0].content, /Added \*\*Alpha\*\* to the Crossfire Season 8 Roster Tracking tab \(row 25\)/);
   assert.ok(members.get(captain.id).roles.cache.has(role.id));
+  // Every player (and the captain) gets Season Participant and the team's role, made on the spot.
+  const teamRole = roleCache.find((entry) => entry.name === 'Alpha');
+  assert.ok(teamRole, 'the team role is made');
+  for (const id of [captain.id, playerUser(1).id, playerUser(5).id]) {
+    assert.deepEqual([members.get(id).roles.cache.has(teamRole.id), members.get(id).roles.cache.has(participant.id)], [true, true], id);
+  }
+  assert.match(paid.log.followUps[0].content, /🎭 Made the \*\*Alpha\*\* role\.\n🎭 7 people have \*\*Alpha\*\* and \*\*Season Participant\*\*\./);
   assert.deepEqual(buttonIds(paid.log.edits[0]), [], 'nothing left to press');
   assert.match(paid.log.edits[0].embeds[0].description, /On the roster tab \(row 25\)/);
   assert.doesNotMatch(paid.log.edits[0].embeds[0].description, /PayPal note/, 'paid: nothing to look for');
   assert.equal(panel.payload.embeds[0].footer.text, 'Teams paid: 1/48');
+  assert.deepEqual(panel.payload.embeds[0].fields.at(-1), { name: 'Registered teams (1) · 💰 paid · ✅ accepted · 🕒 waitlist', value: '💰 Alpha', inline: false }, 'the registered teams on the panel');
   assert.match(dms.at(-1).content, /Payment received/);
 
   // Pressing it again does nothing.
@@ -400,16 +440,20 @@ test('registration: Review & submit turns on with five starters and says what to
   assert.equal(again.log.modals[0].custom_id, 'reg_final');
 });
 
-test('registration: Rules and VRS links are buttons, and FACEIT details can be checked and fixed', async () => {
+test('registration: Rules and VRS links are buttons, and the team form asks for the VRS team as of the VRS date', async () => {
   const { registration, channels } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 11', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, rules: 'https://crossfire.example/rules', vrs_standings: 'https://vrs.example/standings' } }));
+  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 11', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, rules: 'https://crossfire.example/rules', vrs_standings: 'https://vrs.example/standings', vrs_date: '1/5/2027' } }));
   const panel = channels.panel.sent.at(-1);
   const links = (payload) => payload.components.flatMap((row) => row.components).filter((component) => component.style === 5).map((component) => [component.label, component.url]);
   assert.deepEqual(links(panel.payload), [['Rules', 'https://crossfire.example/rules'], ['VRS standings', 'https://vrs.example/standings']]);
   assert.match(panel.payload.embeds[0].description, /\*\*Rules:\*\* https:\/\/crossfire\.example\/rules/);
+  assert.match(panel.payload.embeds[0].fields[0].value, /VRS team \(as of January 5, 2027\)/);
 
   const cap = { id: '200000000000000031', username: 'epsiloncap', bot: false };
-  await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
+  const start = interaction({ customId: 'reg_start', user: cap });
+  await registration.handleComponent(start);
+  const vrs = start.log.modals[0].components[3];
+  assert.deepEqual([vrs.label, vrs.description], ['VRS team (as of January 5, 2027)', "Your team's name in the VRS standings on January 5, 2027, or N/A if not ranked then."]);
   const team = interaction({
     customId: 'reg_team_new', modal: true, user: cap,
     text: { teamName: 'Epsilon', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' },
@@ -417,45 +461,84 @@ test('registration: Rules and VRS links are buttons, and FACEIT details can be c
   });
   await registration.handleComponent(team);
   assert.deepEqual(links(lastShown(team)), [['Rules', 'https://crossfire.example/rules'], ['VRS standings', 'https://vrs.example/standings']], 'the form has them too');
-
-  // What FACEIT filled in is shown on the form.
-  const { shown } = await addPlayer(registration, 0, 31, { by: cap });
-  assert.match(shown.content, /From FACEIT: IGN \*\*p31\*\* · \*\*United States\*\* · SteamID64 `76561198000000031`/);
-  assert.match(shown.embeds[0].description, /\*\*Starter 1\*\* · p31 \(Player 31\) · <@3000000000000000031> · United States · SteamID64 76561198000000031/);
-  const check = shown.components.flatMap((row) => row.components).find((component) => component.custom_id === 'reg_check');
-  assert.deepEqual(check.options.map((option) => [option.label, option.description]), [['Starter 1 · p31', 'United States · SteamID64 76561198000000031']]);
-
-  // Check or fix: all three details, filled in, to change.
-  const open = interaction({ customId: 'reg_check', values: ['0'], user: cap });
-  await registration.handleComponent(open);
-  const modal = open.log.modals[0];
-  assert.equal(modal.custom_id, 'reg_player2:0');
-  assert.equal(modal.title, 'Starter 1: check their details');
-  assert.deepEqual(modal.components.map((entry) => [entry.component.custom_id, entry.component.value]), [['alias', 'p31'], ['nationality', 'United States'], ['steamId', '76561198000000031']]);
-  const fixed = interaction({ customId: 'reg_player2:0', modal: true, user: cap, text: { alias: 'p31', nationality: 'Canada', steamId: '76561198000000031' } });
-  await registration.handleComponent(fixed);
-  assert.match(lastShown(fixed).content, /Starter 1:\*\* p31 \(Player 31\) · saved: IGN \*\*p31\*\* · \*\*Canada\*\*/);
-  const saved = (await store.getRegistrationDraft(cap.id)).players[0];
-  assert.deepEqual([saved.nationality, saved.fromFaceit, saved.discordId, saved.fullName], ['Canada', false, '3000000000000000031', 'Player 31']);
-
-  // A SteamID64 that's already on the roster is refused, and nothing changes.
-  await addPlayer(registration, 1, 32, { by: cap });
-  await registration.handleComponent(interaction({ customId: 'reg_check', values: ['1'], user: cap }));
-  const clash = interaction({ customId: 'reg_player2:1', modal: true, user: cap, text: { alias: 'p32', nationality: 'United States', steamId: '76561198000000031' } });
-  await registration.handleComponent(clash);
-  assert.match(lastShown(clash).content, /can only be on one roster/);
-  assert.equal((await store.getRegistrationDraft(cap.id)).players[1].steamId, '76561198000000032');
 });
 
-test('registration: the logo must be a PNG, 1000 × 1000, with a transparent background', async () => {
+test('registration: a player is two forms: who they are, then their accounts', async () => {
+  const { registration, channels } = setup();
+  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 14', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  const cap = { id: '200000000000000051', username: 'etacap', bot: false };
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
+  await registration.handleComponent(interaction({ customId: 'reg_team_new', modal: true, user: cap, text: { teamName: 'Eta', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' }, files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] } }));
+
+  // Page 1: full name, alias / IGN, nationality, date of birth. Page 2: Discord, HLTV, FACEIT, SteamID64, Twitter.
+  const added = await addPlayer(registration, 0, 51, { by: cap, fullName: 'Matthew Drescher', alias: 'BignTallMatt', nationality: 'usa', dob: 'March 4, 2007', twitter: '@BignTallMatt' });
+  const boxes = (event) => event.log.modals[0].components.map((entry) => [entry.label, entry.component.custom_id, entry.component.required]);
+  assert.equal(added.open.log.modals[0].title, 'Starter 1 · page 1 of 2');
+  assert.deepEqual(boxes(added.open), [['Full name', 'fullName', true], ['Alias / IGN', 'alias', true], ['Nationality', 'nationality', true], ['Date of birth', 'dob', true]]);
+  assert.match(lastShown(added.pageOne).content, /^\*\*Starter 1\*\* · page 1 of 2 saved: BignTallMatt \(Matthew Drescher\) · United States · born 03\/04\/2007\nPress \*\*Next: page 2\*\*/);
+  assert.deepEqual(buttonIds(lastShown(added.pageOne)), ['reg_p2:0', 'reg_edit:0', 'reg_back']);
+  assert.equal(added.next.log.modals[0].title, 'Starter 1 · page 2 of 2');
+  assert.deepEqual(boxes(added.next), [['Discord username', 'discord', true], ['HLTV profile link', 'hltv', false], ['FACEIT profile link', 'faceit', true], ['SteamID64', 'steamId', false], ['Twitter / X (optional)', 'twitter', false]]);
+  // SteamID64 left blank: the one linked on their FACEIT. The IGN is the one typed, not the FACEIT name.
+  assert.match(added.shown.content, /^✅ \*\*Starter 1:\*\* BignTallMatt \(Matthew Drescher\) · United States · born 03\/04\/2007 · SteamID64 `76561198000000051`$/);
+  assert.match(added.shown.embeds[0].description, /\*\*Starter 1\*\* · BignTallMatt \(Matthew Drescher\) · <@3000000000000000051> · United States · born 03\/04\/2007 · SteamID64 76561198000000051\n/);
+  let saved = (await store.getRegistrationDraft(cap.id)).players[0];
+  assert.deepEqual([saved.alias, saved.fullName, saved.nationality, saved.dob, saved.steamId, saved.hltv, saved.twitter, saved.discordId],
+    ['BignTallMatt', 'Matthew Drescher', 'United States', '2007-03-04', '76561198000000051', 'https://www.hltv.org/player/51/p51', 'https://x.com/BignTallMatt', '3000000000000000051']);
+  assert.ok(!buttonIds(added.shown).includes('reg_check'), 'no separate check menu: the player is edited by picking them again');
+
+  // Picking the player again: both pages open filled in.
+  const edit = interaction({ customId: 'reg_slot', values: ['0'], user: cap });
+  await registration.handleComponent(edit);
+  assert.deepEqual(edit.log.modals[0].components.map((entry) => entry.component.value), ['Matthew Drescher', 'BignTallMatt', 'United States', '03/04/2007']);
+  await registration.handleComponent(interaction({ customId: 'reg_player:0', modal: true, user: cap, text: { fullName: 'Matthew Drescher', alias: 'BignTallMatt', nationality: 'Canada', dob: '03/04/2007' } }));
+  const editTwo = interaction({ customId: 'reg_p2:0', user: cap });
+  await registration.handleComponent(editTwo);
+  assert.deepEqual(editTwo.log.modals[0].components.map((entry) => entry.component.value), ['user51', 'https://www.hltv.org/player/51/p51', 'https://www.faceit.com/en/players/p51', '76561198000000051', '@BignTallMatt']);
+  // A typed SteamID64 is the one saved; no HLTV is fine.
+  const changed = interaction({ customId: 'reg_player2:0', modal: true, user: cap, text: { discord: '@User51', hltv: '', faceit: 'https://www.faceit.com/en/players/p51', steamId: '76561198000000099', twitter: '' } });
+  await registration.handleComponent(changed);
+  assert.match(lastShown(changed).content, /· Canada · born 03\/04\/2007 · SteamID64 `76561198000000099` · no HLTV$/);
+  saved = (await store.getRegistrationDraft(cap.id)).players[0];
+  assert.deepEqual([saved.nationality, saved.steamId, saved.hltv, saved.twitter], ['Canada', '76561198000000099', '', '']);
+
+  // Page 1 mistakes: said straight away, kept to fix, and no page 2 yet.
+  const wrong = await addPlayer(registration, 1, 52, { by: cap, nationality: 'NA', dob: '14/14/2007' });
+  assert.match(wrong.shown.content, /\*\*Starter 2\*\*: some details need fixing\.\n• Nationality `NA` isn't a country\.[^\n]*\n• Date of birth `14\/14\/2007` isn't a real date/);
+  assert.deepEqual(buttonIds(wrong.shown), ['reg_edit:1', 'reg_back']);
+  const again = interaction({ customId: 'reg_edit:1', user: cap });
+  await registration.handleComponent(again);
+  assert.deepEqual(again.log.modals[0].components.slice(2).map((entry) => entry.component.value), ['NA', '14/14/2007'], 'what they typed, to fix');
+  const early = interaction({ customId: 'reg_p2:1', user: cap });
+  await registration.handleComponent(early);
+  assert.equal(early.log.modals.length, 0, 'page 2 waits for page 1');
+
+  // Page 2 mistakes: a bad HLTV link and SteamID64, with buttons back to either page.
+  const bad = await addPlayer(registration, 1, 52, { by: cap, hltv: 's1mple', steamId: '12345' });
+  assert.match(bad.shown.content, /• The HLTV link must be an hltv\.org profile[^\n]*\n• SteamID64 must be 17 digits and start with 7656119/);
+  assert.deepEqual(buttonIds(bad.shown), ['reg_edit:1', 'reg_p2:1', 'reg_back']);
+  const retry = interaction({ customId: 'reg_p2:1', user: cap });
+  await registration.handleComponent(retry);
+  assert.deepEqual(retry.log.modals[0].components.slice(1, 4).map((entry) => entry.component.value), ['s1mple', 'https://www.faceit.com/en/players/p52', '12345']);
+  // A FACEIT name that doesn't exist, and a SteamID64 already on this roster.
+  const ghost = await addPlayer(registration, 1, 52, { by: cap, nickname: 'ghost' });
+  assert.match(ghost.shown.content, /There's no FACEIT player called \*\*ghost\*\*/);
+  const clash = await addPlayer(registration, 1, 52, { by: cap, steamId: '76561198000000099' });
+  assert.match(clash.shown.content, /can only be on one roster/);
+  assert.ok(!(await store.getRegistrationDraft(cap.id)).players[1], 'nothing saved');
+  const fine = await addPlayer(registration, 1, 52, { by: cap });
+  assert.match(fine.shown.content, /^✅ \*\*Starter 2:\*\* p52 \(Player 52\) · United States · born 01\/02\/2005 · SteamID64 `76561198000000052`$/);
+});
+
+test('registration: the logo must be a PNG, at least 500 × 500, with a transparent background', async () => {
   const { registration, channels, sheet } = setup();
   await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 13', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
   const panel = channels.panel.sent.at(-1);
-  assert.match(panel.payload.embeds[0].fields[0].value, /logo \(PNG, 1000 × 1000 pixels, transparent background\)/);
+  assert.match(panel.payload.embeds[0].fields[0].value, /logo \(PNG, at least 500 × 500 pixels, transparent background\)/);
   const cap = { id: '200000000000000041', username: 'zetacap', bot: false };
   const start = interaction({ customId: 'reg_start', user: cap });
   await registration.handleComponent(start);
-  assert.equal(start.log.modals[0].components[4].description, 'PNG, 1000 × 1000 pixels, transparent background.');
+  assert.equal(start.log.modals[0].components[4].description, 'PNG, at least 500 × 500 pixels, transparent background.');
   const text = { teamName: 'Zeta', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' };
   const upload = async (file, customId = 'reg_team_submit') => {
     const event = interaction({ customId, modal: true, user: cap, text, files: { logo: [{ id: 'f1', size: 1000, contentType: 'image/png', ...file }] } });
@@ -466,7 +549,7 @@ test('registration: the logo must be a PNG, 1000 × 1000, with a transparent bac
 
   // Too small, and a white background: both said at once, nothing saved.
   let shown = await upload({ url: 'https://cdn.example/small-white.png', name: 'logo.png' }, 'reg_team_new');
-  assert.match(shown.content, /⚠️ The logo is 500 × 500 pixels\. It must be exactly 1000 × 1000\.\n⚠️ The logo's background isn't transparent: its corners are filled in\./);
+  assert.match(shown.content, /⚠️ The logo is 300 × 300 pixels\. It must be at least 500 × 500\.\n⚠️ The logo's background isn't transparent: its corners are filled in\./);
   assert.match(shown.content, /Fix the logo and upload it again in \*\*Team details\*\*\./);
   assert.match(shown.embeds[0].description, /Logo: not uploaded yet[\s\S]*Still needed:\*\* team logo/);
   assert.equal(sheet.logos.length, before);
@@ -476,7 +559,7 @@ test('registration: the logo must be a PNG, 1000 × 1000, with a transparent bac
   assert.doesNotMatch(shown.content, /pixels/);
   // A JPEG is refused before it's downloaded; a broken file is caught.
   shown = await upload({ url: 'https://cdn.example/logo.jpg', name: 'logo.jpg', contentType: 'image/jpeg' });
-  assert.match(shown.content, /The logo must be a PNG file \(PNG, 1000 × 1000 pixels, transparent background\)\./);
+  assert.match(shown.content, /The logo must be a PNG file \(PNG, at least 500 × 500 pixels, transparent background\)\./);
   shown = await upload({ url: 'https://cdn.example/broken.png', name: 'broken.png' });
   assert.match(shown.content, /isn't a PNG the bot can read \(not a PNG\)/);
   assert.equal(sheet.logos.length, before);
@@ -490,62 +573,100 @@ test('registration: the logo must be a PNG, 1000 × 1000, with a transparent bac
   assert.equal((await store.getRegistrationDraft(cap.id)).team.logo, 'https://drive.google.com/file/d/LOGO/view');
   const edit = interaction({ customId: 'reg_team', user: cap });
   await registration.handleComponent(edit);
-  assert.equal(edit.log.modals[0].components[4].description, 'Already uploaded. To replace it: PNG, 1000 × 1000 pixels, transparent background.');
+  assert.equal(edit.log.modals[0].components[4].description, 'Already uploaded. To replace it: PNG, at least 500 × 500 pixels, transparent background.');
 });
 
-test('registration: one box takes the HLTV link, or the date of birth when there is no HLTV', async () => {
-  const { registration, channels } = setup();
-  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 14', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
-  const cap = { id: '200000000000000051', username: 'etacap', bot: false };
+test('registration: a player not in the Discord yet is added by username and gets their roles when they join', async () => {
+  const { registration, channels, sheet, members, participant, roleCache, absent, join } = setup();
+  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 19', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  const cap = { id: '200000000000000081', username: 'iotacap', bot: false };
+  join(cap);
   await registration.handleComponent(interaction({ customId: 'reg_start', user: cap }));
-  await registration.handleComponent(interaction({ customId: 'reg_team_new', modal: true, user: cap, text: { teamName: 'Eta', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' }, files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] } }));
-  const open = interaction({ customId: 'reg_slot', values: ['0'], user: cap });
+  await registration.handleComponent(interaction({ customId: 'reg_team_new', modal: true, user: cap, text: { teamName: 'Iota', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' }, files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] } }));
+  for (let n = 81; n <= 84; n += 1) await addPlayer(registration, n - 81, n, { by: cap });
+  // Starter 5 hasn't joined the server: saved by username, with a note. A display name is refused.
+  absent.add('user85');
+  const display = await addPlayer(registration, 4, 85, { by: cap, user: { username: 'Big Matt' } });
+  assert.match(display.shown.content, /• `Big Matt` isn't a Discord username\./);
+  const late = await addPlayer(registration, 4, 85, { by: cap, user: { username: '@User85' } });
+  assert.match(late.shown.content, /\n⏳ \*\*@user85\*\* isn't in this Discord yet\. That's fine: they get their roles when they join\./);
+  assert.match(late.shown.embeds[0].description, /\*\*Starter 5\*\* · p85 \(Player 85\) · @user85 \(not in the Discord yet\) · /);
+  // The same username can't be on the roster twice.
+  const twice = await addPlayer(registration, 5, 86, { by: cap, user: { username: 'user85' } });
+  assert.match(twice.shown.content, /can only be on one roster:\n• Already on this roster as \*\*Starter 5\*\* \(p85\), same Discord\./);
+
+  await registration.handleComponent(interaction({ customId: 'reg_final', modal: true, user: cap, text: { contactEmail: 'cap@example.com', paypalEmail: 'pay@example.com' }, checks: { agree: ['rules', 'fee'] } }));
+  const [saved] = await store.listRegistrations({ season: 'Crossfire Season 19' });
+  assert.deepEqual([saved.players[4].discord, saved.players[4].discordId], ['user85', null]);
+  assert.match(channels.review.sent.at(-1).payload.embeds[0].description, /\*\*Starter 5\*\* · [^\n]* · @user85 \(not in the Discord yet\) · /);
+
+  // Paid: everyone in the server gets the roles; the staff are told who is still to join.
+  await registration.handleComponent(interaction({ customId: `reg_accept:${saved.id}`, user: staff, member: { staff: true } }));
+  const paid = interaction({ customId: `reg_paid:${saved.id}`, user: staff, member: { staff: true } });
+  await registration.handleComponent(paid);
+  assert.match(paid.log.followUps[0].content, /🎭 5 people have \*\*Iota\*\* and \*\*Season Participant\*\*\.\n⏳ Not in the Discord yet: @user85\. They get their roles when they join\./);
+  const teamRole = roleCache.find((entry) => entry.name === 'Iota');
+
+  // Someone else joining changes nothing; user85 joining is linked and gets both roles.
+  const stranger = join({ id: '300000000000000099', username: 'stranger', bot: false });
+  await registration.memberJoined(stranger);
+  assert.equal(stranger.roles.cache.size, 0);
+  absent.delete('user85');
+  const syncs = sheet.rows.length;
+  const joined = join(playerUser(85));
+  await registration.memberJoined(joined);
+  assert.deepEqual([joined.roles.cache.has(teamRole.id), joined.roles.cache.has(participant.id)], [true, true]);
+  const after = await store.getRegistration(saved.id);
+  assert.equal(after.players[4].discordId, playerUser(85).id);
+  assert.equal(sheet.rows.length, syncs + 1, 'the registrations tab gets their Discord ID');
+  assert.match(channels.review.sent.at(-1).payload.embeds[0].description, /\*\*Starter 5\*\* · [^\n]* · <@3000000000000000085> · /);
+  assert.ok(members.has(playerUser(85).id));
+});
+
+test('registration: the captain is typed by username, who can join the Discord later, and the card says who submitted', async () => {
+  const { registration, channels, dms, members, role, roleCache, join } = setup();
+  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 20', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' } } }));
+  const manager = { id: '200000000000000091', username: 'kappamanager', bot: false };
+  join(manager);
+  await registration.handleComponent(interaction({ customId: 'reg_start', user: manager }));
+  await registration.handleComponent(interaction({ customId: 'reg_team_new', modal: true, user: manager, text: { teamName: 'Kappa', teamFaceit: `https://www.faceit.com/en/teams/${TEAM_ID}`, teamTwitter: '', vrs: 'N/A' }, files: { logo: [{ id: 'f1', url: 'https://cdn.example/logo.png', contentType: 'image/png', size: 4 }] } }));
+  for (let n = 91; n <= 95; n += 1) await addPlayer(registration, n - 91, n, { by: manager });
+  // The captain box is a typed username now.
+  const open = interaction({ customId: 'reg_review', user: manager });
   await registration.handleComponent(open);
-  const box = open.log.modals[0].components[3];
-  assert.equal(open.log.modals[0].components.length, 5, 'still five questions');
-  assert.deepEqual([box.label, box.description, box.component.placeholder, box.component.required], ['HLTV link or date of birth', 'No HLTV profile? Type their date of birth instead (MM/DD/YYYY).', 'https://www.hltv.org/player/… or 03/14/2007', true]);
+  const box = open.log.modals[0].components[2];
+  assert.deepEqual([box.label, box.component.type, box.component.required], ["Team captain's Discord username", 4, false]);
+  const final = (captain) => interaction({ customId: 'reg_final', modal: true, user: manager, text: { contactEmail: 'cap@example.com', paypalEmail: 'pay@example.com', captain }, checks: { agree: ['rules', 'fee'] } });
+  const bad = final('Kappa Captain');
+  await registration.handleComponent(bad);
+  assert.ok(lastShown(bad).content.includes("• Team captain: `Kappa Captain` isn't a Discord username."), lastShown(bad).content);
+  const done = final('@KappaCap');
+  await registration.handleComponent(done);
+  assert.ok(lastShown(done).content.includes("the payment link is DMed to you.\n⏳ **@kappacap** (your captain) isn't in this Discord yet."), lastShown(done).content);
+  const [saved] = await store.listRegistrations({ season: 'Crossfire Season 20' });
+  assert.deepEqual([saved.captainId, saved.captainName, saved.registrantId], [null, 'kappacap', manager.id]);
+  const card = () => channels.review.sent.at(-1).payload.embeds[0].description;
+  assert.ok(card().includes("**Captain:** @kappacap (not in the Discord yet)\n**Submitted by:** <@200000000000000091> (kappamanager)\n"), card());
 
-  // A date of birth: saved straight away, no second step.
-  const added = await addPlayer(registration, 0, 51, { by: cap, hltv: 'March 4, 2007' });
-  assert.equal(added.submit.log.modals.length, 0);
-  assert.match(added.shown.content, /^✅ \*\*Starter 1:\*\* p51 \(Player 51\) · no HLTV, born \*\*03\/04\/2007\*\*\n/);
-  assert.match(added.shown.embeds[0].description, /\*\*Starter 1\*\* · p51 [^\n]* · no HLTV, born 03\/04\/2007/);
-  let saved = (await store.getRegistrationDraft(cap.id)).players[0];
-  assert.deepEqual([saved.hltv, saved.dob, saved.fromFaceit], ['', '2007-03-04', true]);
-  // Editing the player shows it in the box.
-  const edit = interaction({ customId: 'reg_slot', values: ['0'], user: cap });
-  await registration.handleComponent(edit);
-  assert.equal(edit.log.modals[0].components[3].component.value, '03/04/2007');
-  // Check or fix keeps it.
-  await registration.handleComponent(interaction({ customId: 'reg_check', values: ['0'], user: cap }));
-  const checked = interaction({ customId: 'reg_player2:0', modal: true, user: cap, text: { alias: 'p51', nationality: 'Canada', steamId: '76561198000000051' } });
-  await registration.handleComponent(checked);
-  assert.match(lastShown(checked).content, /saved: IGN \*\*p51\*\* · \*\*Canada\*\* · SteamID64 `76561198000000051` · no HLTV, born \*\*03\/04\/2007\*\*/);
-  assert.equal((await store.getRegistrationDraft(cap.id)).players[0].dob, '2007-03-04');
+  // Accept: the payment link goes to whoever submitted the form, with their ID for the PayPal note.
+  const accept = interaction({ customId: `reg_accept:${saved.id}`, user: staff, member: { staff: true } });
+  await registration.handleComponent(accept);
+  assert.ok(accept.log.followUps[0].content.includes("<@200000000000000091> (who submitted the form) was DMed the payment link. The captain, @kappacap (not in the Discord yet), can't be DMed."), accept.log.followUps[0].content);
+  assert.ok(dms.at(-1).content.includes("Copy this: `Kappa - 200000000000000091`"), dms.at(-1).content);
+  assert.equal(dms.at(-1).id, manager.id);
 
-  // Not a date, "N/A", or an impossible date: said straight away, with the form to fix it.
-  for (const [typed, said] of [
-    ['N/A', /• HLTV link or date of birth is missing\. Paste their HLTV profile link, or type their date of birth \(MM\/DD\/YYYY\) if they have no HLTV\./],
-    ['s1mple', /• `s1mple` isn't an HLTV link or a date of birth\./],
-    ['14/14/2007', /• Date of birth `14\/14\/2007` isn't a real date/]
-  ]) {
-    const wrong = await addPlayer(registration, 1, 52, { by: cap, hltv: typed });
-    assert.match(wrong.shown.content, said, typed);
-    assert.deepEqual(buttonIds(wrong.shown), ['reg_edit:1', 'reg_back'], typed);
-    const again = interaction({ customId: 'reg_edit:1', user: cap });
-    await registration.handleComponent(again);
-    assert.equal(again.log.modals[0].components[3].component.value, typed, 'what they typed, to fix');
-  }
-  // An HLTV link: no date of birth; switching a player to a link drops it.
-  const other = await addPlayer(registration, 1, 52, { by: cap });
-  assert.match(other.shown.content, /^✅ \*\*Starter 2:\*\* p52 \(Player 52\)\n/);
-  await addPlayer(registration, 0, 51, { by: cap });
-  saved = (await store.getRegistrationDraft(cap.id)).players[0];
-  assert.deepEqual([saved.hltv, saved.dob], ['https://www.hltv.org/player/51/p51', '']);
-  // Check or fix is only the FACEIT details.
-  const check = interaction({ customId: 'reg_check', values: ['0'], user: cap });
-  await registration.handleComponent(check);
-  assert.deepEqual(check.log.modals[0].components.map((entry) => entry.component.custom_id), ['alias', 'nationality', 'steamId']);
+  // Paid: the captain's role waits for them; when they join they are linked and get all three.
+  const paid = interaction({ customId: `reg_paid:${saved.id}`, user: staff, member: { staff: true } });
+  await registration.handleComponent(paid);
+  assert.ok(paid.log.followUps[0].content.includes("⏳ The captain, @kappacap, isn't in the Discord yet. They get **Team Captain** when they join."), paid.log.followUps[0].content);
+  const joined = join({ id: '200000000000000092', username: 'kappacap', bot: false });
+  await registration.memberJoined(joined);
+  const after = await store.getRegistration(saved.id);
+  assert.deepEqual([after.captainId, after.captainName], ['200000000000000092', 'kappacap']);
+  const teamRole = roleCache.find((entry) => entry.name === 'Kappa');
+  assert.deepEqual([joined.roles.cache.has(role.id), joined.roles.cache.has(teamRole.id)], [true, true]);
+  assert.ok(card().includes("**Captain:** <@200000000000000092> (kappacap)\n**Submitted by:** <@200000000000000091> (kappamanager)\n"), card());
+  assert.ok(members.has(joined.id));
 });
 
 test('registration: the rules link starts as CROSSFIRE_RULES_URL', async () => {
@@ -557,6 +678,23 @@ test('registration: the rules link starts as CROSSFIRE_RULES_URL', async () => {
   await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', rules: 'none' } }));
   await created.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open' } }));
   assert.equal((await store.getRegistrationSettings()).rulesUrl, '', 'cleared stays cleared');
+});
+
+test('registration: the public team list sheet gets the public tab and a Registered teams button', async () => {
+  const { registration, channels, sheet } = setup();
+  const list = 'https://docs.google.com/spreadsheets/d/1PublicTeamListSheet000000000000/edit';
+  const open = interaction({ user: staff, channel: channels.panel, options: { action: 'open', season: 'Crossfire Season 18', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, team_list: list } });
+  await registration.handleCommand(open);
+  assert.equal(sheet.seasons.at(-1).publicSpreadsheetId, '1PublicTeamListSheet000000000000', 'the public tab is made there');
+  assert.equal(sheet.seasons.at(-1).spreadsheetId, 'sheet', 'the private tabs stay on the registration sheet');
+  assert.match(open.log.edits[0].content, /\*\*Public team list:\*\* https:\/\/docs\.google\.com\/spreadsheets\/d\/1PublicTeamListSheet000000000000\/edit \(the public tab is written there\)/);
+  const panel = channels.panel.sent.at(-1);
+  const links = panel.payload.components[0].components.filter((component) => component.style === 5).map((component) => [component.label, component.url]);
+  assert.deepEqual(links.at(-1), ['Registered teams', list]);
+  // A "Publish to web" link is only a button; the public tab stays on the registration sheet.
+  await registration.handleCommand(interaction({ user: staff, channel: channels.panel, options: { action: 'open', team_list: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vPublished/pubhtml' } }));
+  assert.equal(sheet.seasons.at(-1).publicSpreadsheetId, 'sheet');
+  await store.saveRegistrationSettings({ teamListUrl: '' });
 });
 
 test('registration: posted before it opens, the Register button turns on at the opening time', async () => {
@@ -574,7 +712,7 @@ test('registration: posted before it opens, the Register button turns on at the 
   const button = () => panel.payload.components[0].components[0];
   assert.deepEqual([button().disabled, button().label], [true, 'Opens Dec 7, 2026, 7:00 PM ET']);
   assert.ok(panel.payload.embeds[0].description.includes(`🗓️ Registration opens **<t:${unix}:F> (<t:${unix}:R>)**.`));
-  assert.deepEqual(panel.payload.embeds[0].fields.map((field) => field.name), ['Team', 'Starting 5', 'Subs and coach', 'Good to know']);
+  assert.deepEqual(panel.payload.embeds[0].fields.map((field) => field.name), ['Team', 'Starting 5', 'Subs and coach', 'Good to know', 'Registered teams (0) · 💰 paid · ✅ accepted · 🕒 waitlist']);
 
   // A press that gets through early (an old copy of the message) is told when.
   const early = interaction({ customId: 'reg_start' });
@@ -654,8 +792,8 @@ test('registration: staff set it up with one form, the channel menus, then Post'
   assert.deepEqual(again.log.modals[0].components.map((entry) => entry.component.value), ['Crossfire Season 16', '$200 per team', 'https://paypal.me/cf', undefined, '1/15/2027']);
   await click({ customId: 'reg_setm_main', modal: true, fromMessage: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', opens: '12/7 7pm', closes: '1/15/2027' } });
   const more = await click({ customId: 'reg_set_more' });
-  assert.deepEqual(more.log.modals[0].components.map((entry) => entry.component.custom_id), ['cap', 'rulesUrl', 'vrsUrl']);
-  await click({ customId: 'reg_setm_more', modal: true, fromMessage: true, text: { cap: '32', rulesUrl: '', vrsUrl: '' } });
+  assert.deepEqual(more.log.modals[0].components.map((entry) => entry.component.custom_id), ['cap', 'rulesUrl', 'vrsUrl', 'vrsDate', 'teamListUrl']);
+  await click({ customId: 'reg_setm_more', modal: true, fromMessage: true, text: { cap: '32', rulesUrl: '', vrsUrl: '', vrsDate: more.log.modals[0].components[3].component.value || '', teamListUrl: '' } });
   assert.doesNotMatch(shown.embeds[0].description, /⚠️/);
   assert.match(shown.embeds[0].description, /✏️ \*\*Changed here, not live yet:\*\* season, fee, payment link, cap, opening time, close date, review channel\. Press \*\*Post the panel\*\*/);
   assert.equal(channels.signups.sent.length, 0, 'nothing is live before Post');

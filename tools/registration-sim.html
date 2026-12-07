@@ -143,6 +143,8 @@
     <label>review_channel</label><select id="o_review_channel"></select>
     <label>rules</label><input type="text" id="o_rules">
     <label>vrs_standings</label><input type="text" id="o_vrs_standings">
+    <label>vrs_date</label><input type="text" id="o_vrs_date" placeholder="e.g. 1/5">
+    <label>team_list</label><input type="text" id="o_team_list" placeholder="public team list sheet link">
     <p class="note" style="margin-top:6px">Empty boxes are left out, like options you don't add in Discord. Type <code>none</code> to clear one.</p>
   </div>
   <button class="primary" id="cfRun" style="width:100%;margin-top:6px">Run /cf registration</button>
@@ -296,7 +298,14 @@ function messageEl(m, ephemeral) {
       b.textContent = (c.emoji ? c.emoji + ' ' : '') + (c.label || '') + (c.url ? ' ↗' : '');
       b.disabled = c.disabled;
       b.onclick = function () {
-        if (c.url) { window.open(c.url, '_blank'); return; }
+        if (c.url) {
+          // A link to one of the simulator's pretend spreadsheets opens its tab here.
+          var m = /spreadsheets\/d\/([\w-]+)/.exec(c.url);
+          var inSim = m && state.sheet.filter(function (s) { return s.bookId === m[1]; }).pop();
+          if (inSim) { tab = 'sheet:' + inSim.book + '/' + inSim.name; lastKey = ''; render(); return; }
+          window.open(c.url, '_blank');
+          return;
+        }
         act({ action: 'click', as: me().id, ref: ref, customId: c.customId, label: c.label || c.emoji });
       };
       line.appendChild(b);
@@ -370,7 +379,7 @@ function setUp() {
 // The same answers the simulator used to set up the season.
 function fillCommand() {
   var d = state.seasonDefaults;
-  ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings'].forEach(function (name) { $('o_' + name).value = d[name] == null ? '' : d[name]; });
+  ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list'].forEach(function (name) { $('o_' + name).value = d[name] == null ? '' : d[name]; });
 }
 
 function syncForm() {
@@ -396,9 +405,9 @@ function sidebar() {
 // ---------- the forms (modals) ----------
 
 // A sample logo: a circle with the team's initials. kind 'white' (a white background) and 'small'
-// (500 × 500) are what the bot refuses; the right one is 1000 × 1000 with a see-through background.
+// (300 × 300) are what the bot refuses; the right one is 1000 × 1000 (500 × 500 at least) with a see-through background.
 function sampleLogo(name, kind) {
-  var size = kind === 'small' ? 500 : 1000;
+  var size = kind === 'small' ? 300 : 1000;
   var canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   var g = canvas.getContext('2d');
@@ -410,7 +419,7 @@ function sampleLogo(name, kind) {
   g.fillText(String(name).split(/\s+/).map(function (w) { return w[0] || ''; }).join('').slice(0, 2).toUpperCase(), size / 2, size * 0.54);
   var url = canvas.toDataURL('image/png');
   var base64 = url.split(',')[1];
-  var suffix = kind === 'white' ? '-logo-white-background.png' : kind === 'small' ? '-logo-500.png' : '-logo.png';
+  var suffix = kind === 'white' ? '-logo-white-background.png' : kind === 'small' ? '-logo-300.png' : '-logo.png';
   return { name: String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-') + suffix, type: 'image/png', size: atob(base64).length, base64: base64, preview: url };
 }
 
@@ -444,7 +453,7 @@ function renderModal() {
         + state.members.map(function (u) { return '<option value="' + esc(u.id) + '"' + (picked.indexOf(u.id) >= 0 ? ' selected' : '') + '>' + esc(u.name + ' (@' + u.username + ')' + (u.bot ? ' · BOT' : '')) + '</option>'; }).join('') + '</select>';
     } else if (c.type === 19) {
       html += '<input type="file" id="' + esc(id) + '"> <button type="button" data-samplelogo="' + esc(c.custom_id) + '">Use a sample logo</button>'
-        + '<div class="samplebad">Or try one the bot refuses: <button type="button" data-samplelogo="' + esc(c.custom_id) + '" data-kind="white">White background</button> <button type="button" data-samplelogo="' + esc(c.custom_id) + '" data-kind="small">500 × 500</button></div>'
+        + '<div class="samplebad">Or try one the bot refuses: <button type="button" data-samplelogo="' + esc(c.custom_id) + '" data-kind="white">White background</button> <button type="button" data-samplelogo="' + esc(c.custom_id) + '" data-kind="small">300 × 300</button></div>'
         + '<div class="preview" data-preview="' + esc(c.custom_id) + '"></div>';
     } else if (c.type === 22) {
       html += (c.options || []).map(function (o) { return '<label class="box"><input type="checkbox" name="' + esc(id) + '" value="' + esc(o.value) + '"><span>' + esc(o.label) + (o.description ? '<small>' + esc(o.description) + '</small>' : '') + '</span></label>'; }).join('');
@@ -486,10 +495,10 @@ function fillSample(json) {
     if ($('f_logo') && !modalFiles.logo) setFile('logo', sampleLogo(s.team.name));
   } else if ((m = /^reg_player:(\d+)$/.exec(id))) {
     var p = s.players[Number(m[1])] || s.players[0];
-    set('faceit', p.faceitUrl); set('discordUser', p.discordId); set('fullName', p.fullName); set('hltv', p.hltv || p.dob); set('twitter', p.twitter);
+    set('fullName', p.fullName); set('alias', p.nickname); set('nationality', p.nationality); set('dob', p.dob);
   } else if ((m = /^reg_player2:(\d+)$/.exec(id))) {
     var q = s.players[Number(m[1])] || s.players[0];
-    set('alias', q.nickname); set('nationality', q.nationality); set('steamId', q.steamId);
+    set('discord', q.nickname); set('hltv', q.hltv); set('faceit', q.faceitUrl); set('steamId', q.steamId); set('twitter', q.twitter);
   } else if (id === 'reg_final') {
     set('contactEmail', s.email); set('paypalEmail', 'payouts.' + s.email); set('captain', '');
     document.querySelectorAll('input[name="f_agree"]').forEach(function (box) { box.checked = true; });
@@ -670,7 +679,7 @@ $('cfRun').onclick = function () {
   // Setup is /cf registration with nothing after it.
   var options = action === 'setup' ? {} : { action: action };
   if (action === 'open') {
-    ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings'].forEach(function (name) {
+    ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list'].forEach(function (name) {
       var value = $('o_' + name).value.trim();
       if (value) options[name] = value;
     });

@@ -48,6 +48,9 @@ const CHANNELS = [
 const CAPTAIN_ROLE = { id: '920000000000000001', name: 'Team Captain' };
 const SHEET_ID = 'sim-player-tracking';
 const RNR_ID = 'sim-2027-rnr';
+// The public team list: its own spreadsheet, anyone can view it (staff link it with team_list).
+const PUBLIC_ID = 'simPublicTeamList2027abcdef';
+const PUBLIC_URL = `https://docs.google.com/spreadsheets/d/${PUBLIC_ID}/edit`;
 const LOGO_FOLDER = 'Crossfire Registration Logos';
 
 // Pretend FACEIT players. country: FACEIT's two-letter code; steam: false = no Steam account
@@ -293,25 +296,36 @@ function memberObject(member) {
     staff: Boolean(member.staff),
     roles: {
       cache: { has: (roleId) => member.roles.has(roleId) },
-      add: async (role) => {
+      add: async (given) => {
         if (trouble.roleTooLow) throw new SimDiscordError('Missing Permissions', 50013);
-        member.roles.add(role?.id || role);
+        for (const role of [given].flat()) member.roles.add(role?.id || role);
       }
     }
   };
 }
 
-const roleCache = new Collection([[CAPTAIN_ROLE.id, { ...CAPTAIN_ROLE, toString: () => `<@&${CAPTAIN_ROLE.id}>` }]]);
+const PARTICIPANT_ROLE = { id: '920000000000000002', name: 'Season Participant' };
+const roleCache = new Collection([[CAPTAIN_ROLE.id, { ...CAPTAIN_ROLE, toString: () => `<@&${CAPTAIN_ROLE.id}>` }], [PARTICIPANT_ROLE.id, { ...PARTICIPANT_ROLE }]]);
 const guild = {
   id: GUILD_ID,
   name: 'CROSSFIRE (simulator)',
-  roles: { cache: roleCache, fetch: async () => roleCache },
+  roles: {
+    cache: roleCache,
+    fetch: async (id) => (id ? roleCache.get(id) || null : roleCache),
+    // A team's role, made when the team is marked paid.
+    create: async ({ name }) => {
+      const role = { id: nextId('role'), name };
+      roleCache.set(role.id, role);
+      return role;
+    }
+  },
   members: {
     fetch: async (id) => {
       const member = members.get(String(id));
       if (!member) throw new SimDiscordError('Unknown Member', 10007);
       return memberObject(member);
-    }
+    },
+    search: async ({ query }) => new Collection([...members.values()].filter((member) => String(member.username).toLowerCase().startsWith(String(query).toLowerCase())).map((member) => [member.id, memberObject(member)]))
   }
 };
 
@@ -548,7 +562,7 @@ const stamp = (entry) => { entry.seq = seq; };
 // Two spreadsheets, as for real: Player Tracking (last season's Roster Tracking, whose look the new
 // tabs copy) and 2027 RnR (each season's registration and roster tabs). Filled by resetWorld().
 const books = {};
-const BOOK_TITLES = { [SHEET_ID]: 'Crossfire Player Tracking', [RNR_ID]: '2027 RnR' };
+const BOOK_TITLES = { [SHEET_ID]: 'Crossfire Player Tracking', [RNR_ID]: '2027 RnR', [PUBLIC_ID]: 'Registered Teams (public sheet)' };
 const allSheets = () => Object.values(books).flatMap((entry) => entry.sheets.map((sheet) => ({ book: entry, sheet })));
 const SpreadsheetApp = fakeSpreadsheetApp(books);
 
@@ -710,7 +724,8 @@ function makeBot() {
       rosterSheetName: 'Roster Tracking',
       rosterLinkLabel: '…',
       teamCaptainRoleId: null,
-      teamCaptainRoleName: CAPTAIN_ROLE.name
+      teamCaptainRoleName: CAPTAIN_ROLE.name,
+      seasonParticipantRoleName: PARTICIPANT_ROLE.name
     },
     faceit,
     scheduleSheet,
@@ -738,6 +753,7 @@ function resetWorld() {
   books[SHEET_ID] = makeBook(SHEET_ID, { onTouch: stamp });
   books[RNR_ID] = makeBook(RNR_ID, { onTouch: stamp });
   books[RNR_ID].insertSheet('Sheet1');
+  books[PUBLIC_ID] = makeBook(PUBLIC_ID, { onTouch: stamp });
   seedRosterTab();
   bot = makeBot();
 }
@@ -756,7 +772,9 @@ function seasonOptions() {
     cap: 32,
     review_channel: CHANNELS.find((channel) => channel.key === 'review').id,
     rules: `http://localhost:${PORT}/rules`,
-    vrs_standings: 'https://github.com/ValveSoftware/counter-strike_regional_standings'
+    vrs_standings: 'https://github.com/ValveSoftware/counter-strike_regional_standings',
+    vrs_date: `${closes.getMonth() + 1}/${closes.getDate()}`,
+    team_list: PUBLIC_URL
   };
 }
 
@@ -1010,7 +1028,7 @@ async function view() {
     ephemerals: ephemerals.filter((entry) => !entry.dismissed).map((entry) => ({ id: entry.id, userId: entry.userId, channelId: entry.channelId, at: entry.at, edits: entry.edits, seq: entry.seq, label: entry.label, thinking: Boolean(entry.thinking), ...plainPayload(entry.payload) })),
     dms,
     modals: Object.fromEntries(Object.entries(modals).map(([who, modal]) => [who, { token: modal.token, json: modal.json, label: modal.label }])),
-    sheet: allSheets().map(({ book, sheet }) => sheetView(sheet, BOOK_TITLES[book.id] || book.id)),
+    sheet: allSheets().map(({ book, sheet }) => ({ ...sheetView(sheet, BOOK_TITLES[book.id] || book.id), bookId: book.id })),
     drive: drive.folders.map((folder) => ({ name: folder.name, files: drive.files.filter((file) => file.folder === folder.name).map((file) => ({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.bytes.length, shared: file.shared, seq: file.seq })) })),
     sheetCalls: sheetCalls.slice(-60).reverse(),
     audit,

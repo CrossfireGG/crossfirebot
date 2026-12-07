@@ -106,10 +106,10 @@ test('a huge image reports its size without being unpacked', () => {
   header.writeUInt32BE(9000, 16);
   header.writeUInt32BE(9000, 20);
   assert.deepEqual(readPng(header), { ok: true, width: 9000, height: 9000, corners: null });
-  assert.deepEqual(logoImageProblems(readPng(header)), ['The logo is 9000 × 9000 pixels. It must be exactly 1000 × 1000.']);
+  assert.deepEqual(logoImageProblems(readPng(header)), []);
 });
 
-test('the logo rules: PNG, 1000 × 1000, see-through corners', () => {
+test('the logo rules: PNG, at least 500 × 500, see-through corners', () => {
   assert.equal(logoProblem({ contentType: 'image/png', size: 10 }), null);
   assert.equal(logoProblem({ name: 'Logo.PNG', size: 10 }), null, 'no type given: the file name');
   assert.match(logoProblem({ contentType: 'image/jpeg', size: 10 }), /must be a PNG file/);
@@ -118,6 +118,7 @@ test('the logo rules: PNG, 1000 × 1000, see-through corners', () => {
   assert.deepEqual(logoImageProblems({ ok: true, width: 1000, height: 1000, corners: [0, 0, 0, 0] }), []);
   assert.deepEqual(logoImageProblems({ ok: true, width: 1000, height: 1000, corners: [0, 20, 0, 0] }), [], 'a faint edge is fine');
   assert.equal(logoImageProblems({ ok: true, width: 1000, height: 1000, corners: [0, 0, 0, 255] }).length, 1);
-  assert.deepEqual(logoImageProblems({ ok: true, width: 1024, height: 1000, corners: [0, 0, 0, 0] }), ['The logo is 1024 × 1000 pixels. It must be exactly 1000 × 1000.']);
+  assert.deepEqual(logoImageProblems({ ok: true, width: 500, height: 500, corners: [0, 0, 0, 0] }), []);
+  assert.deepEqual(logoImageProblems({ ok: true, width: 1024, height: 499, corners: [0, 0, 0, 0] }), ['The logo is 1024 × 499 pixels. It must be at least 500 × 500.']);
   assert.match(logoImageProblems({ ok: false, error: 'not a PNG' })[0], /isn't a PNG the bot can read \(not a PNG\)/);
 });

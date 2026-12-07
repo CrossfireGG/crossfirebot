@@ -255,6 +255,8 @@ export const commands = [
         .addChannelOption((option) => option.setName('review_channel').setDescription('Where staff review sign-ups: Accept, Decline, Mark paid (kept until you change it)').setRequired(false).addChannelTypes(ChannelType.GuildText))
         .addStringOption((option) => option.setName('rules').setDescription('Rules link shown on the panel and the form (none to clear)').setRequired(false).setMaxLength(300))
         .addStringOption((option) => option.setName('vrs_standings').setDescription('VRS standings link for the VRS team question (none to clear)').setRequired(false).setMaxLength(300))
+        .addStringOption((option) => option.setName('vrs_date').setDescription('Teams give their VRS team as of this date, e.g. 1/5 (none to clear)').setRequired(false).setMaxLength(30))
+        .addStringOption((option) => option.setName('team_list').setDescription('Public team list Google Sheet: a button on the panel; the public tab goes there (none to clear)').setRequired(false).setMaxLength(300))
     )
     .addSubcommand((subcommand) =>
       subcommand

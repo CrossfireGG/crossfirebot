@@ -545,6 +545,10 @@ const vetoBot = createVetoBot({
 const picks = createPicks({ client, config, finishedGames: countFinishedPlayoffGames });
 // Team registration (src/registrationBot.js): /cf registration, the Register panel, the review cards.
 const registration = createRegistration({ client, config, faceit, scheduleSheet, isStaff: (member) => isAdminStaff(member) });
+// A registered player who joins the server later is linked to their roster and gets their roles.
+client.on(Events.GuildMemberAdd, (member) => {
+  registration.memberJoined(member).catch((error) => console.error('[Registration] memberJoined failed:', error?.message || error));
+});
 
 // How many playoff games are finished on FACEIT. The picks leaderboard is checked when this
 // goes up (after every game).
