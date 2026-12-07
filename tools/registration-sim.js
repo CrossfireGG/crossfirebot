@@ -873,8 +873,9 @@ const actions = {
     const component = findComponent(record.payload, body.customId);
     if (!component) throw new Error('That button is no longer on the message.');
     if (component.disabled) throw new Error('That button is turned off.');
-    const values = component.type === 3 ? (body.values || []).map(String) : null;
-    if (values && !values.every((value) => (component.options || []).some((option) => option.value === value))) throw new Error('That choice is not in the menu.');
+    const values = component.type === 3 || component.type === 8 ? (body.values || []).map(String) : null;
+    const choices = component.type === 8 ? CHANNELS.map((channel) => channel.id) : (component.options || []).map((option) => option.value);
+    if (values && !values.every((value) => choices.includes(value))) throw new Error('That choice is not in the menu.');
     label = `${person.name} ${values ? `picked "${body.label}" in the menu` : `pressed "${body.label}"`}`;
     const interaction = makeInteraction({ kind: 'component', who: person.id, customId: body.customId, values, source: body.ref, channelId: record.channelId });
     await run(interaction, (it) => bot.handleComponent(it));
@@ -933,7 +934,10 @@ function plainPayload(payload = {}) {
     })),
     rows: (payload.components || []).map((row) => (row.components || []).map((part) => (part.type === 3
       ? { kind: 'select', customId: part.custom_id, placeholder: part.placeholder || '', disabled: Boolean(part.disabled), options: (part.options || []).map((option) => ({ label: option.label, value: option.value, description: option.description || '' })) }
-      : { kind: 'button', customId: part.custom_id || null, url: part.url || null, label: part.label || '', style: part.style, emoji: part.emoji?.name || '', disabled: Boolean(part.disabled) })))
+      : part.type === 8
+        // A channel menu: Discord lists the server's text channels.
+        ? { kind: 'channelSelect', customId: part.custom_id, placeholder: part.placeholder || '', disabled: Boolean(part.disabled), picked: (part.default_values || []).map((entry) => entry.id) }
+        : { kind: 'button', customId: part.custom_id || null, url: part.url || null, label: part.label || '', style: part.style, emoji: part.emoji?.name || '', disabled: Boolean(part.disabled) })))
   };
 }
 

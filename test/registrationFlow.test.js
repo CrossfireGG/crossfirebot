@@ -611,3 +611,85 @@ test('registration: posted before it opens, the Register button turns on at the 
   assert.equal((await store.getRegistrationSettings()).opensAt, null);
   assert.deepEqual([button().disabled, button().label], [false, 'Register Your Team']);
 });
+
+test('registration: staff set it up by clicking: menus, buttons and forms, then Post', async () => {
+  const { registration, channels } = setup();
+  channels.signups = makeChannel('signups');
+  await store.saveRegistrationSettings({ season: null, open: false, panelChannelId: null, panelMessageId: null, opensAt: null, closesOn: null, fee: '', paymentLink: '', cap: null, reviewChannelId: null, rulesUrl: '', vrsUrl: '' });
+  const as = (extra) => interaction({ user: staff, member: { id: staff.id, staff: true }, ...extra });
+  const ids = (payload) => payload.components.map((row) => row.components.map((component) => component.custom_id));
+  let shown = null;
+  const click = async (extra) => {
+    const event = as(extra);
+    await registration.handleComponent(event);
+    shown = event.log.edits.at(-1) || shown;
+    return event;
+  };
+
+  // /cf registration with nothing after it: the setup panel, only for this person.
+  const command = as({ channel: channels.review, options: {} });
+  await registration.handleCommand(command);
+  assert.equal(command.log.deferReply.ephemeral, true);
+  shown = command.log.edits[0];
+  assert.equal(shown.embeds[0].title, '📝 Registration setup');
+  assert.match(shown.embeds[0].description, /\*\*Live now:\*\* nothing yet/);
+  assert.deepEqual(ids(shown), [['reg_set_where'], ['reg_set_review'], ['reg_set_details', 'reg_set_dates', 'reg_set_links'], ['reg_set_post', 'reg_set_list']]);
+  assert.equal(shown.components[3].components[0].disabled, true, 'no season or review channel yet');
+  assert.equal(shown.components[0].components[0].type, 8, 'a channel menu');
+
+  // The menus pick the channels.
+  await click({ customId: 'reg_set_where', values: ['signups'] });
+  await click({ customId: 'reg_set_review', values: ['review'] });
+  assert.match(shown.embeds[0].description, /\*\*Panel channel:\*\* <#signups>/);
+  assert.match(shown.embeds[0].description, /\*\*Review channel:\*\* <#review>/);
+  assert.deepEqual(shown.components[0].components[0].default_values, [{ id: 'signups', type: 'channel' }]);
+
+  // The buttons open forms, filled in with what's set.
+  const details = await click({ customId: 'reg_set_details' });
+  assert.deepEqual(details.log.modals[0].components.map((entry) => entry.component.custom_id), ['season', 'fee', 'paymentLink', 'cap']);
+  await click({ customId: 'reg_setm_details', modal: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', cap: '32' } });
+  await click({ customId: 'reg_setm_dates', modal: true, text: { opens: 'whenever', closes: '1/15' } });
+  assert.match(shown.embeds[0].description, /⚠️ Couldn't read `opens:` "whenever"/);
+  assert.equal(shown.components[3].components[0].disabled, true, "Post stays off while something's wrong");
+  await click({ customId: 'reg_setm_dates', modal: true, text: { opens: '12/7 7pm', closes: '1/15/2027' } });
+  const dates = await click({ customId: 'reg_set_dates' });
+  assert.deepEqual(dates.log.modals[0].components.map((entry) => entry.component.value), ['12/7/2026 7:00 PM', '1/15/2027']);
+  assert.match(shown.embeds[0].description, /✏️ \*\*Changed here, not live yet:\*\* season, fee, payment link, cap, opening time, close date, review channel\. Press \*\*Post the panel\*\*/);
+  assert.equal(channels.signups.sent.length, 0, 'nothing is live before Post');
+
+  // Post: the panel goes up in the picked channel, before its opening time.
+  const post = await click({ customId: 'reg_set_post' });
+  assert.ok(post.log.edits.at(-1).content.startsWith('🗓️ **Crossfire Season 16** registration opens <t:'), post.log.edits.at(-1).content);
+  assert.match(post.log.edits.at(-1).content, /The panel is posted in <#signups>: teams can see it now/);
+  const panel = channels.signups.sent[0];
+  assert.deepEqual([panel.payload.components[0].components[0].label, panel.payload.components[0].components[0].disabled], ['Opens Dec 7, 2026, 7:00 PM ET', true]);
+  assert.match(panel.payload.embeds[0].description, /Entry is \*\*\$200 per team\*\*\..*Spots are limited to \*\*32 teams\*\*/s);
+  assert.match(shown.embeds[0].description, /\*\*Live now:\*\* Crossfire Season 16 · opens <t:\d+:F>.* · panel in <#signups>/);
+  assert.deepEqual(ids(shown)[3], ['reg_set_post', 'reg_set_close', 'reg_set_list']);
+  assert.equal(shown.components[3].components[0].label, 'Update the panel');
+
+  // A change, then Update: the same message is edited.
+  await click({ customId: 'reg_setm_details', modal: true, text: { season: 'Crossfire Season 16', fee: '$250 per team', paymentLink: 'https://paypal.me/cf', cap: '32' } });
+  assert.match(shown.embeds[0].description, /not live yet:\*\* fee\./);
+  assert.ok(ids(shown)[3].includes('reg_set_undo'));
+  await click({ customId: 'reg_set_post' });
+  assert.equal(channels.signups.sent.length, 1);
+  assert.match(panel.payload.embeds[0].description, /\$250 per team/);
+
+  const list = await click({ customId: 'reg_set_list' });
+  assert.equal(list.log.replies[0].embeds[0].title, '📝 Registration');
+
+  await click({ customId: 'reg_set_close' });
+  assert.match(shown.content, /^🔒 \*\*Crossfire Season 16\*\* registration is closed/);
+  assert.equal(panel.payload.components[0].components[0].disabled, true);
+  assert.equal(shown.components[3].components[0].label, 'Post the panel');
+
+  // Only staff, and only with a setup open.
+  const outsider = interaction({ customId: 'reg_set_post', user: captain });
+  await registration.handleComponent(outsider);
+  assert.equal(outsider.log.replies[0].content, 'Only staff can set up registration.');
+  const stale = interaction({ customId: 'reg_set_post', user: { id: '200000000000000008', username: 'other', bot: false }, member: { staff: true } });
+  await registration.handleComponent(stale);
+  assert.match(stale.log.updates[0].content, /out of date/);
+  await store.saveRegistrationSettings({ opensAt: null });
+});

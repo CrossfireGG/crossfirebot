@@ -30,7 +30,10 @@ import {
   registrationState,
   rosterTeamFromRegistration,
   seasonTabNames,
+  settingsChanges,
   settingsLines,
+  setupFormValues,
+  setupOptionsFromForm,
   teamProblems,
   validateTeam,
   wizardView
@@ -115,6 +118,20 @@ test('registration settings: opens: sets when sign-ups start; now clears it; it 
   assert.match(planRegistrationSettings(set.settings, { closes: '12/6' }, { now: NOW }).errors[0], /after it closes/, 'moving the close date before the opening is caught too');
   // Last season's opening time, long past, doesn't get in the way.
   assert.equal(planRegistrationSettings({ ...base, opensAt: '2025-01-01T00:00:00.000Z' }, { closes: '12/20' }, { now: NOW }).ok, true);
+});
+
+test('setup forms: boxes start filled in, and only the boxes changed become options', () => {
+  const settings = { season: 'S8', fee: '$200', cap: 32, opensAt: '2026-12-08T00:00:00.000Z', closesOn: '2027-01-15', rulesUrl: 'https://rules.example' };
+  const before = setupFormValues(settings, NOW);
+  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027', rulesUrl: 'https://rules.example', vrsUrl: '' });
+  assert.equal(parseOpensAt(before.opens, NOW), Date.parse(settings.opensAt), 'the shown time reads back the same');
+  const past = setupFormValues(settings, Date.parse('2027-02-01T00:00:00Z'));
+  assert.deepEqual([past.opens, past.closes], ['', ''], 'times already passed start empty');
+  assert.deepEqual(setupOptionsFromForm(before, { ...before }), {});
+  assert.deepEqual(setupOptionsFromForm(before, { ...before, fee: '$250', opens: '', cap: '', rulesUrl: ' ', season: '' }), { fee: '$250', opens: 'now', cap: '0', rulesUrl: 'none' });
+  assert.deepEqual(settingsChanges({ fee: '$200', cap: 32 }, { fee: '$250', cap: 32, opensAt: 'x' }), ['fee', 'opening time']);
+  assert.match(planRegistrationSettings({ season: 'S8', reviewChannelId: '1' }, { cap: 'lots' }, { now: NOW }).errors[0], /team cap must be a number/);
+  assert.equal(planRegistrationSettings({ season: 'S8', reviewChannelId: '1', cap: 32 }, { cap: '0' }, { now: NOW }).settings.cap, null);
 });
 
 test('registration before its opening time: the panel is up with a countdown, the button is off', () => {

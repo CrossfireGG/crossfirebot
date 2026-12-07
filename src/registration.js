@@ -121,7 +121,10 @@ export function planRegistrationSettings(existing = {}, options = {}, { now = Da
   if (next.opensAt && next.closesOn && opensMs(next) > now && easternDateKey(new Date(opensMs(next))) > next.closesOn) {
     errors.push(`Registration would open (${formatEastern(next.opensAt)}) after it closes (end of ${formatLongDate(next.closesOn)}). Change \`opens:\` or \`closes:\`.`);
   }
-  if (options.cap != null) next.cap = Number(options.cap) > 0 ? Math.floor(Number(options.cap)) : null;
+  if (options.cap != null) {
+    if (!/^\d+$/.test(String(options.cap).trim())) errors.push(`The team cap must be a number (0 or blank = no cap), not "${options.cap}".`);
+    else next.cap = Number(options.cap) > 0 ? Math.min(512, Number(options.cap)) : null;
+  }
   if (options.reviewChannelId) next.reviewChannelId = options.reviewChannelId;
   if (!next.reviewChannelId) errors.push('Give `review_channel:`, where staff review sign-ups. It is kept for next time.');
   return { ok: errors.length === 0, errors, settings: next, newSeason: Boolean(existing.season) && next.season !== existing.season };
@@ -139,6 +142,55 @@ export function settingsLines(settings = {}, now = Date.now()) {
     `**Rules:** ${settings.rulesUrl || 'not linked'}`,
     `**VRS standings:** ${settings.vrsUrl || 'not linked'}`
   ];
+}
+
+// --- The setup panel (/cf registration on its own) ----------------------------------------------
+// Staff set registration up with buttons and forms instead of typing options. The forms' boxes
+// start filled in, and only the boxes staff change become options for planRegistrationSettings.
+
+const easternInput = (ms) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
+    .formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
+  return `${parts.month}/${parts.day}/${parts.year} ${parts.hour}:${parts.minute} ${parts.dayPeriod}`;
+};
+const slashDate = (key) => {
+  const [year, month, day] = String(key).split('-').map(Number);
+  return `${month}/${day}/${year}`;
+};
+
+// What the setup forms' boxes start with. A time already passed starts empty (nothing to keep).
+export function setupFormValues(settings = {}, now = Date.now()) {
+  return {
+    season: settings.season || '',
+    fee: settings.fee || '',
+    paymentLink: settings.paymentLink || '',
+    cap: settings.cap ? String(settings.cap) : '',
+    opens: now < opensMs(settings) ? easternInput(opensMs(settings)) : '',
+    closes: settings.closesOn && settings.closesOn >= easternDateKey(new Date(now)) ? slashDate(settings.closesOn) : '',
+    rulesUrl: settings.rulesUrl || '',
+    vrsUrl: settings.vrsUrl || ''
+  };
+}
+
+// A setup form as sent -> options: only the boxes that changed. An emptied box clears its setting
+// (an empty opening time means right away; the season can't be emptied).
+export function setupOptionsFromForm(before = {}, typed = {}) {
+  const options = {};
+  for (const [key, value] of Object.entries(typed)) {
+    const text = String(value ?? '').trim();
+    if (text === String(before[key] ?? '').trim() || (key === 'season' && !text)) continue;
+    options[key] = text || ({ opens: 'now', cap: '0' }[key] ?? 'none');
+  }
+  return options;
+}
+
+const SETTING_NAMES = {
+  season: 'season', fee: 'fee', paymentLink: 'payment link', cap: 'cap', opensAt: 'opening time',
+  closesOn: 'close date', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link'
+};
+// What differs between two sets of settings, as words for staff: ['fee', 'opening time'].
+export function settingsChanges(before = {}, after = {}) {
+  return Object.entries(SETTING_NAMES).filter(([key]) => (before[key] || null) !== (after[key] || null)).map(([, name]) => name);
 }
 
 // --- The captain's form -------------------------------------------------------------------------

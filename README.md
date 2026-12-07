@@ -288,7 +288,15 @@ The bot needs **Manage Channels** and **Manage Roles** (to set the ticket channe
 
 ### Team registration (`/cf registration`)
 
-Replaces the season's Google Form. Captains never type a command: they click **Register Your Team** on a message in the sign-up channel, like a Discord forms bot. Staff post that message once a season by running this in the channel:
+Replaces the season's Google Form. Captains never type a command: they click **Register Your Team** on a message in the sign-up channel, like a Discord forms bot. Staff post that message once a season.
+
+**Setting it up by clicking.** `/cf registration` with nothing after it (run anywhere) shows staff a setup panel only they can see:
+- two menus pick the channel the Register message goes in and the channel where staff review sign-ups;
+- **Season, fee & cap**, **Opening & closing** and **Rules & VRS links** open forms, already filled in with what's set (blank opening time = open as soon as it's posted; blank close date = no end date; blank cap = none);
+- the panel lists everything, marks what was changed but isn't live yet, and shows anything wrong (a date that has passed, say), with **Post the panel** turned off until it's fixed;
+- **Post the panel** (or **Update the panel** / **Move the panel there**) puts it all live, the same as `action:open`; **Close sign-ups**, **See sign-ups** and **Undo changes** do what they say.
+
+Changes wait in the setup panel until Post (they're lost if the bot restarts; run `/cf registration` again). Or type it all in one go, in the channel the message goes in:
 
 `/cf registration action:open season:Crossfire Season 8 fee:$200 per team + $8 PayPal fee payment_link:<PayPal link> opens:1/5 7pm closes:1/15 cap:32 review_channel:#registrations rules:<rules link> vrs_standings:<VRS link>`
 
@@ -522,7 +530,7 @@ Staff management (admins and the stream staff role):
 | `/cf streams action:cancel` | Cancels pending or approved requests by `request_id:`, `match:` (FACEIT link) or `caster:`, with an optional `reason:` sent to each caster. |
 | `/cf upcoming` | Post the Upcoming Matches list now, with a choice of **Post & ping Community Casters** or **Post without ping**. |
 | `/cf tickets` | Post the **Open a ticket** panel (General Support, Match / FACEIT Issue, Roster Change, Apply to Crossfire) in this channel. |
-| `/cf registration action:open\|close\|status` | Team registration: `open` posts the **Register Your Team** message in this channel with the season, fee, payment link, opening time (the button stays off until then), close date, cap, review channel and rules (kept for next season); `close` stops sign-ups; `status` lists the season's sign-ups. See [Team registration](#team-registration-cf-registration). |
+| `/cf registration [action:open\|close\|status]` | Team registration: on its own, a setup panel of menus, buttons and forms (channels, season, fee, opening and closing dates, links) with a Post button; `open` posts the **Register Your Team** message in this channel with the season, fee, payment link, opening time (the button stays off until then), close date, cap, review channel and rules (kept for next season); `close` stops sign-ups; `status` lists the season's sign-ups. See [Team registration](#team-registration-cf-registration). |
 | `/cf forms` | Who owes post-cast forms. Pick a caster to see their casts, **Nudge** them or **Mark a form received**; **Nudge all** nudges everyone who owes. |
 | `!sendip FACEIT_LINK MESSAGE` | DMs connection details to every approved caster now. `!sendip FACEIT_LINK main MESSAGE` sets the main stream's own IP instead (posted for the crew, never DMed to casters). Without a message it reposts the IP prompt (`main` for the main stream's). |
 | `/cf mainstream match:<link>` | Puts a match on the official stream (teams told, sheet updated, main stream IP to #request-ip); `stream:` and crew options set or change it; `remove:True` takes it off. Several links at once, or no `match:` to pick matches from a list. |

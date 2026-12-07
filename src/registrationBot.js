@@ -15,6 +15,8 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelSelectMenuBuilder,
+  ChannelType,
   CheckboxGroupBuilder,
   EmbedBuilder,
   FileUploadBuilder,
@@ -66,7 +68,10 @@ import {
   registrationState,
   rosterTeamFromRegistration,
   seasonTabNames,
+  settingsChanges,
   settingsLines,
+  setupFormValues,
+  setupOptionsFromForm,
   slotLabel,
   teamDetailsDone,
   validateEmail,
@@ -1031,15 +1036,19 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
 
   // --- /cf registration -------------------------------------------------------------------------
 
-  async function openRegistration(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-    const existing = await getRegistrationSettings();
-    // The rules link starts as the bot's CROSSFIRE_RULES_URL until staff give `rules:` (or none).
-    const defaults = {
+  // The settings staff start from: the review channel and the rules link are the bot's
+  // REGISTRATION_REVIEW_CHANNEL_ID and CROSSFIRE_RULES_URL until staff set them (or clear them).
+  function withDefaults(existing) {
+    return {
+      ...existing,
       reviewChannelId: existing.reviewChannelId || config.registrationReviewChannelId || null,
       rulesUrl: existing.rulesUrl ?? (/^https?:\/\/\S+$/i.test(String(config.rulesUrl || '')) ? config.rulesUrl : undefined)
     };
-    const plan = planRegistrationSettings({ ...existing, ...defaults }, {
+  }
+
+  // The options typed with /cf registration (the ones left out are null).
+  function commandOptions(interaction) {
+    return {
       season: interaction.options.getString('season'),
       fee: interaction.options.getString('fee'),
       paymentLink: interaction.options.getString('payment_link'),
@@ -1049,22 +1058,30 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       reviewChannelId: interaction.options.getChannel('review_channel')?.id || null,
       rulesUrl: interaction.options.getString('rules'),
       vrsUrl: interaction.options.getString('vrs_standings')
-    }, { now: now() });
-    if (!plan.ok) {
-      await interaction.editReply(['Nothing was changed:', ...plan.errors.map((error) => `• ${error}`)].join('\n'));
-      return;
-    }
-    const channel = interaction.channel;
+    };
+  }
+
+  async function openRegistration(interaction) {
+    await interaction.deferReply({ ephemeral: true });
+    const result = await applyOpen({ userId: interaction.user.id, options: commandOptions(interaction), channel: interaction.channel, here: true });
+    await interaction.editReply(result.text);
+  }
+
+  // Saves the settings (only the options given change), posts the panel in `channel` (or updates
+  // it there, or moves it there) and makes the season's sheet tabs. Used by `action:open` and by
+  // the setup panel's Post button (fromSetup). -> { ok, text: the reply for staff }.
+  async function applyOpen({ userId, options, channel, here = false, fromSetup = false }) {
+    const existing = await getRegistrationSettings();
+    const plan = planRegistrationSettings(withDefaults(existing), options, { now: now() });
+    if (!plan.ok) return { ok: false, text: ['Nothing was changed:', ...plan.errors.map((error) => `• ${error}`)].join('\n') };
     if (!channel?.isTextBased?.() || typeof channel.send !== 'function') {
-      await interaction.editReply('Run this in the channel where the Register panel should go.');
-      return;
+      return { ok: false, text: fromSetup ? 'Pick the channel the Register panel goes in (a text channel).' : 'Run this in the channel where the Register panel should go.' };
     }
     const review = await client.channels.fetch(plan.settings.reviewChannelId).catch(() => null);
     if (!review?.isTextBased?.()) {
-      await interaction.editReply(`I can't see the review channel <#${plan.settings.reviewChannelId}>. Pick another one with \`review_channel:\`.`);
-      return;
+      return { ok: false, text: `I can't see the review channel <#${plan.settings.reviewChannelId}>. Pick another one${fromSetup ? '' : ' with `review_channel:`'}.` };
     }
-    const settings = { ...plan.settings, open: true, openedBy: interaction.user.id, openedAt: nowIso() };
+    const settings = { ...plan.settings, open: true, openedBy: userId, openedAt: nowIso() };
     const counts = registrationCounts(await listRegistrations({ season: settings.season }), settings.season);
     const payload = panelPayload(settings, counts);
     let message = existing.panelChannelId === channel.id ? await fetchMessage(channel.id, existing.panelMessageId) : null;
@@ -1075,8 +1092,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       try {
         message = await channel.send(payload);
       } catch (error) {
-        await interaction.editReply(`I couldn't post the panel here (${error?.message || error}). Check that I can send messages in this channel.`);
-        return;
+        return { ok: false, text: `I couldn't post the panel in <#${channel.id}> (${error?.message || error}). Check that I can send messages there.` };
       }
       // An older panel somewhere else stops taking sign-ups.
       const old = await fetchMessage(existing.panelChannelId, existing.panelMessageId);
@@ -1085,24 +1101,27 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     const saved = await saveRegistrationSettings({ ...settings, panelChannelId: channel.id, panelMessageId: message.id });
     shownState = panelState(saved);
     armOpenTimer(saved);
-    await appendAuditLog({ type: 'registration_opened', actorId: interaction.user.id, season: saved.season, opensAt: saved.opensAt || null }).catch(() => null);
+    await appendAuditLog({ type: 'registration_opened', actorId: userId, season: saved.season, opensAt: saved.opensAt || null }).catch(() => null);
     const tabs = scheduleSheet.mode === 'apps-script' ? await setupSeasonTabs(saved.season) : null;
     const warnings = [
-      saved.paymentLink ? null : '⚠️ No payment link yet: add `payment_link:` before accepting teams.',
+      saved.paymentLink ? null : `⚠️ No payment link yet: add ${fromSetup ? 'one (Season, fee & cap)' : '`payment_link:`'} before accepting teams.`,
       scheduleSheet.mode === 'apps-script' ? null : "⚠️ No Google Sheet is connected, so sign-ups won't be written to a sheet or the roster tab."
     ].filter(Boolean);
     const state = registrationState(saved, now());
-    const where = updatedInPlace ? 'The panel here is updated' : 'The panel is posted here';
-    await interaction.editReply([
-      state.upcoming
-        ? `🗓️ **${saved.season}** registration opens ${discordTime(state.opensMs)}. ${where}: teams can see it now, and its Register button turns on by itself at that time.`
-        : `📝 **${saved.season}** registration is open. ${where}.`,
-      plan.newSeason ? `New season: sign-ups count from #1 again and go on the new "${registrationSheetName(saved.season)}" tab.` : null,
-      tabs,
-      '',
-      ...settingsLines(saved, now()),
-      ...(warnings.length ? ['', ...warnings] : [])
-    ].filter((line) => line !== null).join('\n'));
+    const place = here ? 'here' : `in <#${channel.id}>`;
+    const where = updatedInPlace ? `The panel ${place} is updated` : `The panel is posted ${place}`;
+    return {
+      ok: true,
+      text: [
+        state.upcoming
+          ? `🗓️ **${saved.season}** registration opens ${discordTime(state.opensMs)}. ${where}: teams can see it now, and its Register button turns on by itself at that time.`
+          : `📝 **${saved.season}** registration is open. ${where}.`,
+        plan.newSeason ? `New season: sign-ups count from #1 again and go on the new "${registrationSheetName(saved.season)}" tab.` : null,
+        tabs,
+        ...(fromSetup ? [] : ['', ...settingsLines(saved, now())]),
+        ...(warnings.length ? ['', ...warnings] : [])
+      ].filter((line) => line !== null).join('\n')
+    };
   }
 
   // Makes the season's tabs on the registration spreadsheet (the ones missing): a line for staff.
@@ -1128,25 +1147,28 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
 
   async function closeRegistration(interaction) {
     await interaction.deferReply({ ephemeral: true });
+    await interaction.editReply(await applyClose(interaction.user.id));
+  }
+
+  async function applyClose(userId) {
     const existing = await getRegistrationSettings();
-    if (!existing.season || !existing.open) {
-      await interaction.editReply("Registration isn't open.");
-      return;
-    }
-    const settings = await saveRegistrationSettings({ open: false, closedBy: interaction.user.id, closedAt: nowIso() });
+    if (!existing.season || !existing.open) return "Registration isn't open.";
+    const settings = await saveRegistrationSettings({ open: false, closedBy: userId, closedAt: nowIso() });
     armOpenTimer(settings);
     await refreshPanel(settings);
-    await appendAuditLog({ type: 'registration_closed', actorId: interaction.user.id, season: settings.season }).catch(() => null);
-    await interaction.editReply(`🔒 **${settings.season}** registration is closed: the panel's button is off. Staff can still accept, decline and mark teams paid. Open it again with \`/cf registration action:open\`.`);
+    await appendAuditLog({ type: 'registration_closed', actorId: userId, season: settings.season }).catch(() => null);
+    return `🔒 **${settings.season}** registration is closed: the panel's button is off. Staff can still accept, decline and mark teams paid. To open it again, run \`/cf registration\` and press **Post the panel**.`;
   }
 
   async function showStatus(interaction) {
     await interaction.deferReply({ ephemeral: true });
+    await interaction.editReply(await signUpsPayload());
+  }
+
+  // Every sign-up of the season by status, with links to the review cards.
+  async function signUpsPayload() {
     const settings = await getRegistrationSettings();
-    if (!settings.season) {
-      await interaction.editReply('Registration has never been opened. Start with `/cf registration action:open season:<name>` in the channel where the panel should go.');
-      return;
-    }
+    if (!settings.season) return { content: 'Registration has never been opened. Run `/cf registration` to set it up.' };
     const all = (await listRegistrations({ season: settings.season })).sort((a, b) => a.number - b.number);
     const counts = registrationCounts(all, settings.season);
     const state = registrationState(settings, now());
@@ -1168,19 +1190,172 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       '',
       ...(groups.length ? groups : ['No sign-ups yet.'])
     ].join('\n');
-    await interaction.editReply({ embeds: [new EmbedBuilder().setTitle('📝 Registration').setDescription(text.slice(0, 4096)).setColor(0x5865f2)], allowedMentions: noPings });
+    return { embeds: [new EmbedBuilder().setTitle('📝 Registration').setDescription(text.slice(0, 4096)).setColor(0x5865f2)], allowedMentions: noPings };
+  }
+
+  // --- The setup panel: /cf registration on its own ---------------------------------------------
+  // Staff set registration up by clicking: two menus pick the channels, three buttons open forms
+  // (season, fee and cap; opening and closing; links), and Post puts it all live. The changes wait
+  // here, per person, until Post (or until the bot restarts).
+  const setups = new Map(); // userId -> { options, channelId, commandChannelId }
+
+  async function showSetup(interaction) {
+    await interaction.deferReply({ ephemeral: true });
+    // Options typed with the command start the setup off.
+    const typed = Object.fromEntries(Object.entries(commandOptions(interaction)).filter(([, value]) => value != null));
+    setups.set(interaction.user.id, { options: typed, channelId: null, commandChannelId: interaction.channelId || interaction.channel?.id || null });
+    await interaction.editReply(await setupPayload(interaction.user.id));
+  }
+
+  async function setupPayload(userId, notice = null) {
+    const setup = setups.get(userId);
+    const existing = await getRegistrationSettings();
+    const before = withDefaults(existing);
+    const plan = planRegistrationSettings(before, setup.options, { now: now() });
+    const preview = plan.settings;
+    const targetId = setup.channelId || existing.panelChannelId || setup.commandChannelId;
+    const live = registrationState(existing, now());
+    const samePlace = Boolean(existing.panelMessageId) && targetId === existing.panelChannelId;
+    const postLabel = existing.open && samePlace ? 'Update the panel' : existing.open && existing.panelMessageId ? 'Move the panel there' : 'Post the panel';
+    const changes = settingsChanges(before, preview);
+    if (existing.panelMessageId && targetId !== existing.panelChannelId) changes.push('panel channel');
+    const liveLine = !existing.season
+      ? '**Live now:** nothing yet: registration has never been opened.'
+      : `**Live now:** ${existing.season} · ${live.open ? 'open' : live.upcoming ? `opens ${discordTime(live.opensMs)}` : 'closed'}${existing.panelChannelId ? ` · panel in <#${existing.panelChannelId}>` : ''}`;
+    const description = [
+      liveLine,
+      changes.length
+        ? `✏️ **Changed here, not live yet:** ${changes.join(', ')}. Press **${postLabel}** to put them live.`
+        : `Change anything with the menus and buttons below, then press **${postLabel}**.`,
+      '',
+      `**Panel channel:** ${targetId ? `<#${targetId}>` : 'pick one below'}`,
+      ...settingsLines(preview, now()),
+      ...(plan.errors.length ? ['', ...plan.errors.map((error) => `⚠️ ${error}`)] : [])
+    ].join('\n');
+    const channelMenu = (id, placeholder, current) => {
+      const menu = new ChannelSelectMenuBuilder().setCustomId(id).setPlaceholder(placeholder).setChannelTypes(ChannelType.GuildText);
+      if (current) menu.setDefaultChannels([current]);
+      return row(menu);
+    };
+    return {
+      content: notice ? String(notice).slice(0, 2000) : '',
+      embeds: [new EmbedBuilder().setTitle('📝 Registration setup').setDescription(description.slice(0, 4096)).setColor(changes.length ? 0xf1c40f : 0x5865f2)],
+      components: [
+        channelMenu('reg_set_where', 'Post the Register panel in…', targetId),
+        channelMenu('reg_set_review', 'Staff review sign-ups in…', preview.reviewChannelId),
+        row(
+          button('reg_set_details', 'Season, fee & cap', ButtonStyle.Primary, { emoji: '📝' }),
+          button('reg_set_dates', 'Opening & closing', ButtonStyle.Primary, { emoji: '🗓️' }),
+          button('reg_set_links', 'Rules & VRS links', ButtonStyle.Secondary, { emoji: '🔗' })
+        ),
+        row(
+          button('reg_set_post', postLabel, ButtonStyle.Success, { disabled: !plan.ok || !targetId }),
+          ...(existing.open ? [button('reg_set_close', 'Close sign-ups', ButtonStyle.Danger)] : []),
+          button('reg_set_list', 'See sign-ups'),
+          ...(changes.length ? [button('reg_set_undo', 'Undo changes')] : [])
+        )
+      ],
+      allowedMentions: noPings
+    };
+  }
+
+  const SETUP_FORMS = {
+    reg_set_details: {
+      title: 'Season, fee & cap',
+      fields: [
+        ['season', 'Season name', { placeholder: 'Crossfire Season 8', max: 60, description: 'A new name starts a new season: sign-ups count from #1 and get new sheet tabs.' }],
+        ['fee', 'Entry fee, as teams see it', { placeholder: '$200 per team + $8 PayPal fee', required: false }],
+        ['paymentLink', 'Payment link', { placeholder: 'https://www.paypal.com/ncp/payment/…', required: false, max: 300, description: 'DMed to each team when staff accept it.' }],
+        ['cap', 'Team cap', { placeholder: 'e.g. 32 (blank = no cap)', required: false, max: 3 }]
+      ]
+    },
+    reg_set_dates: {
+      title: 'Opening & closing',
+      fields: [
+        ['opens', 'Sign-ups open at (Eastern time)', { placeholder: 'e.g. 1/5 7pm (blank = open as soon as it is posted)', required: false, max: 60, description: 'Teams see the panel before this; its button turns on at this time.' }],
+        ['closes', 'Last day to register', { placeholder: 'e.g. 1/15 (blank = no end date)', required: false, max: 30, description: 'Sign-ups stop at the end of this day, Eastern time.' }]
+      ]
+    },
+    reg_set_links: {
+      title: 'Rules & VRS links',
+      fields: [
+        ['rulesUrl', 'Rules link', { placeholder: 'https://…', required: false, max: 300, description: 'A button on the panel and the form.' }],
+        ['vrsUrl', 'VRS standings link', { placeholder: 'https://…', required: false, max: 300, description: 'For the VRS team question.' }]
+      ]
+    }
+  };
+
+  async function setupFormValuesFor(userId) {
+    const setup = setups.get(userId);
+    const plan = planRegistrationSettings(withDefaults(await getRegistrationSettings()), setup.options, { now: now() });
+    return setupFormValues(plan.settings, now());
+  }
+
+  async function setupAction(interaction, kind) {
+    if (!isStaff(interaction.member)) {
+      await interaction.reply({ content: 'Only staff can set up registration.', ephemeral: true });
+      return;
+    }
+    const userId = interaction.user.id;
+    const setup = setups.get(userId);
+    if (!setup) {
+      await respond(interaction, { content: 'This setup is out of date (the bot restarted). Run `/cf registration` again.', embeds: [], components: [] });
+      return;
+    }
+    const form = SETUP_FORMS[kind];
+    if (form) {
+      const values = await setupFormValuesFor(userId);
+      await interaction.showModal(new ModalBuilder().setCustomId(kind.replace('reg_set_', 'reg_setm_')).setTitle(form.title).addLabelComponents(
+        ...form.fields.map(([id, label, options]) => textInput(id, label, { ...options, value: values[id] }))
+      ));
+      return;
+    }
+    if (kind === 'reg_set_list') {
+      await interaction.reply({ ...(await signUpsPayload()), ephemeral: true });
+      return;
+    }
+    await interaction.deferUpdate();
+    let notice = null;
+    if (kind.startsWith('reg_setm_')) {
+      const fields = SETUP_FORMS[kind.replace('reg_setm_', 'reg_set_')]?.fields || [];
+      const before = await setupFormValuesFor(userId);
+      const typed = Object.fromEntries(fields.map(([id]) => [id, fieldText(interaction, id)]));
+      setup.options = { ...setup.options, ...setupOptionsFromForm(before, typed) };
+    } else if (kind === 'reg_set_where') {
+      setup.channelId = interaction.values?.[0] || null;
+    } else if (kind === 'reg_set_review') {
+      if (interaction.values?.[0]) setup.options = { ...setup.options, reviewChannelId: interaction.values[0] };
+    } else if (kind === 'reg_set_undo') {
+      setup.options = {};
+      setup.channelId = null;
+    } else if (kind === 'reg_set_close') {
+      notice = await applyClose(userId);
+    } else if (kind === 'reg_set_post') {
+      const existing = await getRegistrationSettings();
+      const targetId = setup.channelId || existing.panelChannelId || setup.commandChannelId;
+      const channel = targetId ? await client.channels.fetch(targetId).catch(() => null) : null;
+      const result = await applyOpen({ userId, options: setup.options, channel, here: targetId === setup.commandChannelId, fromSetup: true });
+      notice = result.text;
+      if (result.ok) {
+        setup.options = {};
+        setup.channelId = null;
+      }
+    }
+    await interaction.editReply(await setupPayload(userId, notice));
   }
 
   async function handleCommand(interaction) {
-    const action = interaction.options.getString('action', true);
+    const action = interaction.options.getString('action') || 'setup';
     if (action === 'close') return closeRegistration(interaction);
     if (action === 'status') return showStatus(interaction);
+    if (action === 'setup') return showSetup(interaction);
     return openRegistration(interaction);
   }
 
   async function handleComponent(interaction) {
     const [kind, arg] = String(interaction.customId || '').split(':');
     const index = Number(['reg_slot', 'reg_remove', 'reg_check'].includes(kind) ? interaction.values?.[0] : arg);
+    if (kind.startsWith('reg_set')) return setupAction(interaction, kind);
     switch (kind) {
       case 'reg_start': return startSignUp(interaction);
       case 'reg_team': return showTeamModal(interaction);
