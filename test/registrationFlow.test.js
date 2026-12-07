@@ -98,7 +98,7 @@ function setup({ now = () => NOW } = {}) {
   const scheduleSheet = {
     mode: 'apps-script',
     setupRegistrationSeason: async (entry) => { sheet.seasons.push(entry); return { ok: true, created: Object.values(entry.tabs), existing: [] }; },
-    syncRegistration: async (entry) => { sheet.rows.push(entry); return { ok: true, row: 2 + 12 * (Number(entry.key) - 1) }; },
+    syncRegistration: async (entry) => { sheet.rows.push(entry); return { ok: true, row: 2 + 12 * (Number(String(entry.key).replace(/\D/g, '')) - 1) }; },
     saveRegistrationLogo: async (file) => { sheet.logos.push(file); return { ok: true, id: 'LOGO', url: 'https://drive.google.com/file/d/LOGO/view' }; },
     addRosterTeam: async (entry) => { sheet.roster.push(entry); return { ok: true, headerRow: 25, existing: false }; }
   };
@@ -266,7 +266,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   const review = interaction({ customId: 'reg_review' });
   await registration.handleComponent(review);
   const finalModal = review.log.modals[0];
-  assert.deepEqual(finalModal.components.map((entry) => entry.component.custom_id), ['contactEmail', 'paypalEmail', 'captain', 'agree']);
+  assert.deepEqual(finalModal.components.map((entry) => entry.component.custom_id), ['paypalEmail', 'captain', 'agree'], 'no contact email question');
   const unticked = interaction({ customId: 'reg_final', modal: true, text: { contactEmail: 'cap@example.com', paypalEmail: 'pay@example.com' }, checks: { agree: ['rules'] } });
   await registration.handleComponent(unticked);
   assert.match(lastShown(unticked).content, /Tick both boxes/);
@@ -282,8 +282,9 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   assert.equal(sheet.rows.at(-1).spreadsheetId, 'sheet');
   assert.equal(sheet.rows.at(-1).publicSheetName, 'Crossfire Season 8 Registrations (Public)');
   assert.equal(sheet.rows.at(-1).logLine, 'Dec 5, 2026, 12:00 PM ET · #1 Alpha · Applied · by alphacap', 'the time they applied, in the REGISTRATION LOG');
-  assert.equal(sheet.rows.at(-1).rows[1][11], 'Dec 5, 2026, 12:00 PM ET', 'and in the Applied column');
-  assert.deepEqual(sheet.rows.at(-1).publicBlocks.map((block) => block[1][1]), [''], 'not paid yet: not on the public record');
+  assert.equal(sheet.rows.at(-1).rows[1][9], '12/05/2026 12:00 PM', 'and in the Applied EST column');
+  assert.equal(sheet.rows.at(-1).rows[0][0], 'Team #1', 'Team #1 in A1');
+  assert.deepEqual(sheet.rows.at(-1).publicBlocks.map((block) => block[1][1]), ['Alpha'], 'on the public record as soon as it is submitted');
   const card = channels.review.sent[0];
   assert.deepEqual(buttonIds(card.payload), [`reg_accept:${saved.id}`, `reg_decline:${saved.id}`]);
   assert.match(dms.at(-1).content, /on the waitlist/);
@@ -311,7 +312,7 @@ test('registration: open, fill in the form, submit, accept, mark paid', async ()
   await registration.handleComponent(pressedAgain);
   assert.match(pressedAgain.log.replies[0].content, /Copy this: `Alpha - 200000000000000001`/, 'also when they press Register again');
   assert.deepEqual(buttonIds(accept.log.edits[0]), [`reg_paid:${saved.id}`, `reg_decline:${saved.id}`]);
-  assert.equal(sheet.rows.at(-1).rows[1][10], 'ACCEPTED');
+  assert.equal(sheet.rows.at(-1).rows[1][8], 'ACCEPTED');
   assert.match(sheet.rows.at(-1).logLine, / · #1 Alpha · Accepted · by /);
 
   // Mark paid: onto the roster tab, captain role, panel count.
@@ -643,7 +644,7 @@ test('registration: the captain is typed by username, who can join the Discord l
   // The captain box is a typed username now.
   const open = interaction({ customId: 'reg_review', user: manager });
   await registration.handleComponent(open);
-  const box = open.log.modals[0].components[2];
+  const box = open.log.modals[0].components[1];
   assert.deepEqual([box.label, box.component.type, box.component.required], ["Team captain's Discord username", 4, false]);
   const final = (captain) => interaction({ customId: 'reg_final', modal: true, user: manager, text: { contactEmail: 'cap@example.com', paypalEmail: 'pay@example.com', captain }, checks: { agree: ['rules', 'fee'] } });
   const bad = final('Kappa Captain');
@@ -777,7 +778,7 @@ test('registration: staff fill the form with test answers in one press, then sub
   const final = interaction({ ...by, customId: 'reg_review' });
   await registration.handleComponent(final);
   const values = Object.fromEntries(final.log.modals[0].components.map((part) => [part.component?.custom_id, part.component?.value]));
-  assert.deepEqual([values.contactEmail, values.paypalEmail], ['test@example.com', 'test-paypal@example.com']);
+  assert.equal(values.paypalEmail, 'test-paypal@example.com');
   const submit = interaction({ ...by, customId: 'reg_final', modal: true, text: { contactEmail: values.contactEmail, paypalEmail: values.paypalEmail, captain: '' }, checks: { agree: ['rules', 'fee'] } });
   await registration.handleComponent(submit);
   assert.match(submit.log.edits.at(-1).content, /TEST Team \w+\*\* is registered for \*\*Crossfire Season 22\*\* \(#1\)/);
@@ -785,7 +786,7 @@ test('registration: staff fill the form with test answers in one press, then sub
   assert.equal(saved.players.filter(Boolean).length, 5);
   assert.equal(saved.captainId, staff.id);
   assert.ok(saved.reviewMessageId, 'a review card was posted');
-  assert.equal(sheet.rows.at(-1).key, String(saved.number));
+  assert.deepEqual([sheet.rows.at(-1).key, sheet.rows.at(-1).keyColumn, sheet.rows.at(-1).keyOnHeader], [`Team #${saved.number}`, 1, true]);
 });
 
 test('registration: tabs staff made (linked in step 3) are used as they are', async () => {
@@ -797,7 +798,7 @@ test('registration: tabs staff made (linked in step 3) are used as they are', as
   const open = interaction({ user: staff, channel: channels.panel, options: { season: 'Crossfire Season 23', payment_link: 'https://paypal.me/cf', review_channel: { id: 'review' }, sheet: regTab, team_list: publicTab, season_starts: '1/20 7pm' } });
   await registration.openSeason(open);
   assert.equal(sheet.seasons.length, made, 'no season tabs are made');
-  assert.match(open.log.edits.at(-1).content, /📄 Sign-ups go on the registration tab you linked, and paid teams on the public team list's tab\./);
+  assert.match(open.log.edits.at(-1).content, /📄 Sign-ups go on the registration tab you linked, and on the public team list's tab as soon as they submit\./);
 
   // A team signs up: its block goes on the linked tab (by gid), the public record gets nobody yet.
   const cap = { id: '200000000000000031', username: 'echocap', bot: false };
@@ -811,8 +812,8 @@ test('registration: tabs staff made (linked in step 3) are used as they are', as
   await registration.handleComponent(interaction({ customId: 'reg_final', modal: true, user: cap, text: { contactEmail: 'e@example.com', paypalEmail: 'e@example.com' }, checks: { agree: ['rules', 'fee'] } }));
   const submitted = sheet.rows.at(-1);
   assert.deepEqual([submitted.spreadsheetId, submitted.sheetGid, submitted.publicSpreadsheetId, submitted.publicSheetGid], ['1uHrhvN_ezcWWQA7rBaE0t2AyFn5Ji5mzsrx9KKAP2-M', 0, '18LwNY0GN7bSfNbiieH3toj7BaH-q_CK2Cj8tOZUEDwk', 0]);
-  assert.deepEqual([submitted.rows[1][10], submitted.statusColor], ['WAITLIST', null]);
-  assert.deepEqual(submitted.publicBlocks.map((block) => block[1][1]), ['']);
+  assert.deepEqual([submitted.rows[1][8], submitted.statusColor], ['WAITLIST', null]);
+  assert.deepEqual(submitted.publicBlocks.map((block) => block[1][1]), ['Echo'], 'listed publicly once submitted');
 
   // Accepted, then paid: PAID in green and on the public record; no roster block is added anywhere.
   const [saved] = await store.listRegistrations({ season: 'Crossfire Season 23' });
@@ -823,7 +824,7 @@ test('registration: tabs staff made (linked in step 3) are used as they are', as
   assert.equal(sheet.roster.length, rosterCalls, 'no Roster Tracking block');
   assert.doesNotMatch(JSON.stringify(paid.log), /Roster Tracking tab/);
   const after = sheet.rows.at(-1);
-  assert.deepEqual([after.rows[1][10], after.statusColumn, after.statusColor], ['PAID', 11, '#b7e1cd']);
+  assert.deepEqual([after.rows[1][8], after.statusColumn, after.statusColor], ['PAID', 9, '#b7e1cd']);
   assert.deepEqual(after.publicBlocks.map((block) => block[1][1]), ['Echo']);
 
   // The season start passes: roster changes stay where they are.

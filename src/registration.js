@@ -45,12 +45,12 @@ export const slotLabel = (index) => SLOT_LABELS[index] || null;
 export const slotRequired = (index) => index >= 0 && index < STARTER_COUNT;
 
 export function emptyDraft(season, userId) {
-  return { season, userId, team: {}, players: SLOT_LABELS.map(() => null), pending: null, contactEmail: '', paypalEmail: '', captainId: null };
+  return { season, userId, team: {}, players: SLOT_LABELS.map(() => null), pending: null, paypalEmail: '', captainId: null };
 }
 
 // Staff's "Fill with test answers" (live testing): a made-up team and 5 starters that pass every
 // check, different each time (tag) so they never clash with each other. Every name says TEST.
-// -> { team (no logo), players, contactEmail, paypalEmail, captainInput }.
+// -> { team (no logo), players, paypalEmail, captainInput }.
 export function testDraftAnswers(tag = String(Date.now()).slice(-4)) {
   const code = String(tag).replace(/[^0-9a-z]/gi, '').slice(-6) || '0000';
   const digits = String(code).replace(/\D/g, '').padStart(4, '0').slice(-4);
@@ -77,7 +77,7 @@ export function testDraftAnswers(tag = String(Date.now()).slice(-4)) {
         dob: `200${index}-0${index + 1}-1${index}`
       }
     : null));
-  return { team, players, contactEmail: 'test@example.com', paypalEmail: 'test-paypal@example.com', captainInput: '' };
+  return { team, players, paypalEmail: 'test-paypal@example.com', captainInput: '' };
 }
 
 // --- Settings (/cf registration) -----------------------------------------------------------------
@@ -235,7 +235,7 @@ export function settingsLines(settings = {}, now = Date.now()) {
     `**Rules:** ${settings.rulesUrl || 'not linked'}`,
     `**VRS standings:** ${settings.vrsUrl || 'not linked'}`,
     `**VRS date:** ${settings.vrsDate ? `${formatLongDate(settings.vrsDate)} (teams give their VRS team as of this date)` : 'not set'}`,
-    `**Public team list:** ${settings.teamListUrl ? `${settings.teamListUrl}${gidFromUrl(settings.teamListUrl) !== null ? ' (paid teams are listed on this tab)' : spreadsheetIdFromUrl(settings.teamListUrl) ? ' (the public tab is written there)' : ''}` : 'not linked (the public tab goes on the registration sheet)'}`
+    `**Public team list:** ${settings.teamListUrl ? `${settings.teamListUrl}${gidFromUrl(settings.teamListUrl) !== null ? ' (every team is listed on this tab once it submits)' : spreadsheetIdFromUrl(settings.teamListUrl) ? ' (the public tab is written there)' : ''}` : 'not linked (the public tab goes on the registration sheet)'}`
   ];
 }
 
@@ -557,7 +557,6 @@ export function buildRegistration(draft, { captainId, captainName, registrantId,
       const { fromFaceit, ...rest } = player;
       return rest;
     }),
-    contactEmail: String(draft.contactEmail || '').trim(),
     paypalEmail: String(draft.paypalEmail || '').trim(),
     agreements: { rules: true, fee: true },
     submittedAt: nowIso
@@ -652,6 +651,12 @@ export function formatEastern(iso) {
   return `${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(iso))} ET`;
 }
 
+// A time as the sheet shows it, Eastern: "12/07/2026 12:59 PM" (the header says EST).
+export function formatEasternShort(iso) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return '';
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(iso)).replace(',', '');
+}
+
 // A link for the sheet: { text, url } (the script writes the text hyperlinked), or what was typed
 // when it isn't a link.
 function sheetLink(value, text) {
@@ -660,39 +665,38 @@ function sheetLink(value, text) {
   return url ? { text: text || url.replace(/^https?:\/\/(www\.)?/i, ''), url } : typed;
 }
 
+// An email address as a link showing `text` (EMAIL, PAYPAL): { text, url: 'mailto:…' }, or '' for none.
+function emailLink(address, text) {
+  const email = String(address || '').trim();
+  return /^[^\s@]+@[^\s@]+$/.test(email) ? { text, url: `mailto:${email}` } : email;
+}
+
 // The slot labels in column A, as on Roster Tracking ("Starter 1:").
 const BLOCK_SLOT_LABELS = SLOT_LABELS.map((label) => `${label}:`);
-// The registrations tab: Roster Tracking's columns A-I, then the registration's own (J-U).
-export const REGISTRATION_TEAM_COLUMNS = ['Registration #', 'Status', 'Applied', 'Accepted', 'Paid', 'Status changed', 'Changed by', 'Decline reason', 'Contact Email', 'PayPal Email', 'Captain Discord ID', 'Registered by'];
-const REGISTRATION_PLAYER_COLUMNS = ['Discord ID', 'Date of Birth'];
-const REGISTRATION_WIDTH = 9 + REGISTRATION_TEAM_COLUMNS.length;
+// The registrations tab (A-K): "Team #4" in A1, the team's columns B-H (Roster Tracking's, without
+// Abbreviation), then Status, Applied EST and PayPal Email; the player rows are Roster Tracking's A-I,
+// then Discord ID and DOB.
+export const REGISTRATION_TEAM_COLUMNS = ['Status', 'Applied EST', 'PayPal Email'];
+const REGISTRATION_PLAYER_COLUMNS = ['Discord ID', 'DOB'];
+const REGISTRATION_WIDTH = 8 + REGISTRATION_TEAM_COLUMNS.length;
 const statusLabel = (registration) => (registration.status ? STATUS_INFO[registration.status]?.label || registration.status : '');
 
 // One team's block on the registrations tab (staff only): 11 rows like a Roster Tracking block,
-// with the registration's own columns after I. Each cell is text or { text, url }. key is the
-// Registration #, in keyColumn of the Team Info row, which is how the script finds the block again.
-// With no registration: the labels only (a new tab's first block).
+// with the registration's own columns after H. Each cell is text or { text, url }. key is "Team #4"
+// in A1 of the block (keyOnHeader: the row above Team Info), which is how the script finds the
+// block again. With no registration: the labels only (a new tab's first block).
 export function registrationBlock(registration, { linkLabel = '…' } = {}) {
   const r = registration || {};
   const team = r.team || {};
   const pad = (row) => [...row, ...Array(REGISTRATION_WIDTH - row.length).fill('')];
   const logo = team.logo ? sheetLink(team.logo, 'Logo') : team.logoError ? 'Not saved: ask the captain' : '';
   const rows = [
-    pad(['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo', ...REGISTRATION_TEAM_COLUMNS]),
+    pad([`Team #${r.number === undefined || r.number === null ? '' : r.number}`, 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', ...REGISTRATION_TEAM_COLUMNS]),
     pad([
-      'Team Info', team.name || '', r.captainName || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), '', team.vrs || '', '', logo,
-      r.number === undefined || r.number === null ? '' : String(r.number),
+      'Team Info', team.name || '', r.captainName || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), '', team.vrs || '', logo,
       statusLabel(r).toUpperCase(),
-      formatEastern(r.submittedAt),
-      formatEastern(r.acceptedAt),
-      formatEastern(r.paidAt),
-      formatEastern(r.statusChangedAt),
-      r.statusChangedByName || '',
-      r.declineReason || '',
-      r.contactEmail || '',
-      r.paypalEmail || '',
-      r.captainId || '',
-      r.registrantName || ''
+      formatEasternShort(r.submittedAt),
+      emailLink(r.paypalEmail, 'PAYPAL')
     ]),
     pad(['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', ...REGISTRATION_PLAYER_COLUMNS]),
     ...BLOCK_SLOT_LABELS.map((label, index) => {
@@ -700,8 +704,8 @@ export function registrationBlock(registration, { linkLabel = '…' } = {}) {
       return pad([label, p.alias || '', p.discord || '', sheetLink(p.twitter, linkLabel), sheetLink(p.faceit, linkLabel), sheetLink(p.hltv, linkLabel), p.nationality || '', p.steamId || '', p.fullName || '', p.discordId || '', birthDateText(p.dob)]);
     })
   ];
-  // The Status cell (K on the Team Info row) turns green once the team has paid.
-  return { key: rows[1][9], keyColumn: 10, rows, statusColumn: 11, statusColor: r.status === 'paid' ? PAID_GREEN : null };
+  // The Status cell (I on the Team Info row) turns green once the team has paid.
+  return { key: rows[0][0], keyColumn: 1, keyOnHeader: true, rows, statusColumn: 9, statusColor: r.status === 'paid' ? PAID_GREEN : null };
 }
 
 // Google Sheets' "light green 2".
@@ -717,8 +721,8 @@ export function publicRegistrationBlock(registration, { linkLabel = '…' } = {}
   const team = r.team || {};
   const captain = (r.players || []).find((player) => player && (player.discordId && r.captainId ? player.discordId === r.captainId : discordKey(player) && discordKey(player) === discordKey({ discord: r.captainName })));
   return [
-    ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied'],
-    ['Team Info', team.name || '', captain?.alias || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), team.vrs || '', team.logo ? sheetLink(team.logo, 'Logo') : '', statusLabel(r), formatEastern(r.submittedAt)],
+    ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST'],
+    ['Team Info', team.name || '', captain?.alias || '', sheetLink(team.twitter), sheetLink(team.faceitUrl, 'faceit.com/...'), team.vrs || '', team.logo ? sheetLink(team.logo, 'Logo') : '', statusLabel(r), formatEasternShort(r.submittedAt)],
     ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', ''],
     ...BLOCK_SLOT_LABELS.map((label, index) => {
       const p = r.players?.[index] || {};
@@ -727,8 +731,9 @@ export function publicRegistrationBlock(registration, { linkLabel = '…' } = {}
   ];
 }
 
-// The public tab (the public record) lists the teams that have paid.
-export const PUBLIC_RECORD_STATUSES = ['paid'];
+// The public tab (the public record) lists every team once it submits (waitlist, accepted, paid);
+// a team that's declined or withdraws drops off.
+export const PUBLIC_RECORD_STATUSES = PUBLIC_STATUSES;
 
 // Every block on the public tab, in sign-up order (a block of labels when there are none yet).
 export function publicRegistrationBlocks(registrations = [], options = {}) {

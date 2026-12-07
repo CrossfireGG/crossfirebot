@@ -833,7 +833,7 @@ function appendBoxLines_(sheet, box, lines) {
 // they look like it. Every tab is team blocks like Roster Tracking's: 11 rows (headers, Team Info,
 // Player Info, Starter 1-5, Sub 1-2, Coach) and a divider row, block after block.
 //   "<season> Registrations"           every sign-up, for staff: the Roster Tracking block, then the
-//                                      registration's own columns J-U (Registration #, Status, Applied,
+//                                      registration's own columns (Registration #, Status, Applied,
 //                                      Accepted, Paid, ... and each player's Discord ID and date of
 //                                      birth), and a REGISTRATION LOG box where Roster Tracking has
 //                                      its history box: one timestamped line per sign-up or status change.
@@ -841,7 +841,7 @@ function appendBoxLines_(sheet, box, lines) {
 //                                      SteamID64, full names, emails or dates of birth.
 //   "<season> Roster Tracking"         an empty copy of Roster Tracking: paid teams are added here.
 // The bot sends every cell of a block (text, or { text, url } for a link); the script only places it.
-const REGISTRATION_EXTRA_COLUMNS = 12; // J-U on the registrations tab
+const REGISTRATION_EXTRA_COLUMNS = 2; // J-K on the registrations tab (the bot's block is A-K)
 const REGISTRATION_LOG_TITLE = 'REGISTRATION LOG';
 const REGISTRATION_LOG_PATTERN = /registration\s*log/i;
 const PUBLIC_BLOCK_WIDTH = 9; // A-I
@@ -899,7 +899,7 @@ function plainRosterTab_(book, name) {
   return sheet;
 }
 
-// The registrations tab: 12 columns after I for the registration's own cells, looking like column
+// The registrations tab: 2 columns after I for the registration's own cells, looking like column
 // I; the history box moves right with them and becomes the REGISTRATION LOG.
 function widenForRegistrations_(sheet) {
   const first = readRosterBlocks(sheet)[0].headerRow - 1;
@@ -940,13 +940,14 @@ function appendBlock_(sheet, starts, width) {
   return start;
 }
 
-// One cell from the bot: text, or { text, url } for a link showing `text`.
+// One cell from the bot: text, or { text, url } for a link showing `text` (a web link, or mailto: for
+// the EMAIL and PAYPAL cells).
 function registrationCell_(cell, linkLabel) {
   const builder = SpreadsheetApp.newRichTextValue();
   if (cell && typeof cell === 'object') {
     const url = String(cell.url || '');
     builder.setText(String(cell.text || linkLabel));
-    if (/^https?:\/\//i.test(url)) builder.setLinkUrl(url);
+    if (/^(https?:\/\/|mailto:)/i.test(url)) builder.setLinkUrl(url);
     return builder.build();
   }
   return builder.setText(cell === null || cell === undefined ? '' : String(cell)).build();
@@ -965,9 +966,9 @@ function writeRegistrationRows_(sheet, start, rows, linkLabel) {
   }));
 }
 
-// The registration's block on the registrations tab: the block whose key cell (Team Info row,
-// body.keyColumn) is body.key, else the first block with no team, else a new block at the end.
-// Returns its Team Info row.
+// The registration's block on the registrations tab: the block whose key cell (body.keyColumn, on
+// the Team Info row, or on the row above it with body.keyOnHeader: "Team #4" in A1) is body.key, else
+// the first block with no team, else a new block at the end. Returns its Team Info row.
 function placeRegistrationBlock_(sheet, body, linkLabel) {
   const keyColumn = Number(body.keyColumn) || 10;
   const key = String(body.key || '').trim();
@@ -975,9 +976,9 @@ function placeRegistrationBlock_(sheet, body, linkLabel) {
   const starts = blocks.map((block) => block.headerRow - 1);
   const lastRow = sheet.getLastRow();
   const keys = lastRow ? sheet.getRange(1, keyColumn, lastRow, 1).getDisplayValues().map((row) => String(row[0]).trim()) : [];
-  const keyAt = (block) => keys[block.headerRow - 1] || '';
+  const keyAt = (block) => keys[block.headerRow - (body.keyOnHeader ? 2 : 1)] || '';
   const target = blocks.filter((block) => key && keyAt(block) === key)[0]
-    || blocks.filter((block) => !String(block.teamName || '').trim() && !keyAt(block))[0];
+    || blocks.filter((block) => !String(block.teamName || '').trim() && (body.keyOnHeader || !keyAt(block)))[0];
   // A tab staff emptied completely starts again at row 1.
   const start = target ? target.headerRow - 1 : starts.length ? appendBlock_(sheet, starts, body.rows[0].length) : 1;
   writeRegistrationRows_(sheet, start, body.rows, linkLabel);

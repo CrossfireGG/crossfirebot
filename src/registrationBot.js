@@ -726,7 +726,6 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     }
     const agree = new CheckboxGroupBuilder().setCustomId('agree').setRequired(true).setMinValues(2).setMaxValues(2).addOptions(agreementOptions(settings));
     await interaction.showModal(new ModalBuilder().setCustomId('reg_final').setTitle('Submit your registration').addLabelComponents(
-      textInput('contactEmail', 'Email address', { value: draft.contactEmail, placeholder: 'you@example.com', description: 'Where staff can reach the team. Only staff see it.' }),
       textInput('paypalEmail', 'PayPal email for payout', { value: draft.paypalEmail, placeholder: 'paypal@example.com', description: 'Prize money is paid to this PayPal. Only staff see it.' }),
       textInput('captain', "Team captain's Discord username", { value: draft.captainInput, required: false, placeholder: 'e.g. bigntallmatt', max: 40, description: "Leave it empty if that's you. They don't have to be in this Discord yet." }),
       new LabelBuilder().setLabel('Before you submit').setCheckboxGroupComponent(agree)
@@ -751,11 +750,9 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     } catch {
       agreed = [];
     }
-    const contactEmail = fieldText(interaction, 'contactEmail');
     const paypalEmail = fieldText(interaction, 'paypalEmail');
-    const draft = await saveDraft(interaction.user.id, (current) => ({ ...current, contactEmail, paypalEmail, captainInput }));
+    const draft = await saveDraft(interaction.user.id, (current) => ({ ...current, paypalEmail, captainInput }));
     const problems = [];
-    if (!validateEmail(contactEmail)) problems.push("• The email address doesn't look right.");
     if (!validateEmail(paypalEmail)) problems.push("• The PayPal email doesn't look right.");
     if (typed && !typed.ok) problems.push(`• Team captain: ${typed.error}`);
     else if (typed?.id && !member) problems.push("• Team captain: no one with that Discord ID is in this server. Type their Discord username instead.");
@@ -886,6 +883,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
         sheetGid: target.sheetGid,
         key: block.key,
         keyColumn: block.keyColumn,
+        keyOnHeader: block.keyOnHeader,
         rows: block.rows,
         statusColumn: block.statusColumn,
         statusColor: block.statusColor,
@@ -1131,7 +1129,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
     }
     if (action === 'paid') {
       // The season's own Roster Tracking tab (made from Roster Tracking if it isn't there yet), unless
-      // staff use their own registration tab: then paying only marks it PAID and lists it publicly.
+      // staff use their own registration tab: then paying only marks it PAID (in green).
       const target = seasonSheet(registration.season, await getRegistrationSettings());
       const tab = target.tabs.roster;
       const roster = target.ownTab ? { ok: true, skipped: true } : await scheduleSheet.addRosterTeam({
@@ -1339,7 +1337,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
   async function setupSeasonTabs(season) {
     const target = seasonSheet(season, await getRegistrationSettings());
     // Staff's own tabs: nothing to make.
-    if (target.ownTab) return "📄 Sign-ups go on the registration tab you linked, and paid teams on the public team list's tab.";
+    if (target.ownTab) return "📄 Sign-ups go on the registration tab you linked, and on the public team list's tab as soon as they submit.";
     const result = await queued(async () => scheduleSheet.setupRegistrationSeason({
       ...target,
       blank: {
@@ -1585,7 +1583,7 @@ export function createRegistration({ client, config, faceit = null, scheduleShee
       title: 'Step 3 of 3: Sheets & channels',
       fields: [
         ['sheetUrl', 'Registration tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Open the tab and copy the address bar. Every sign-up is written on it.' }],
-        ['teamListUrl', 'Public team list tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Paid teams are listed on it. A "Registered teams" button on the panel.' }],
+        ['teamListUrl', 'Public team list tab (Google Sheet link)', { placeholder: 'https://docs.google.com/spreadsheets/d/…/edit#gid=0', required: false, max: 300, description: 'Every team is listed on it once it submits. A "Registered teams" button on the panel.' }],
         ['panelChannel', 'Post the Register panel in', { channel: true, description: 'Where captains press Register Your Team.' }],
         ['reviewChannel', 'Staff review sign-ups in', { channel: true, description: 'Accept, Decline and Mark paid happen here.' }]
       ]

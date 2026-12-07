@@ -472,7 +472,7 @@ function fillSample(json) {
     var q = s.players[Number(m[1])] || s.players[0];
     set('discord', q.nickname); set('hltv', q.hltv); set('faceit', q.faceitUrl); set('steamId', q.steamId); set('twitter', q.twitter);
   } else if (id === 'reg_final') {
-    set('contactEmail', s.email); set('paypalEmail', 'payouts.' + s.email); set('captain', '');
+    set('paypalEmail', 'payouts.' + s.email); set('captain', '');
     document.querySelectorAll('input[name="f_agree"]').forEach(function (box) { box.checked = true; });
   } else if (/^reg_declined:/.test(id)) {
     set('reason', 'Two of the players are already on another team this season.');

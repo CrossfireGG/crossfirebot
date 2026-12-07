@@ -47,7 +47,7 @@ const CHANNELS = [
 ];
 const CAPTAIN_ROLE = { id: '920000000000000001', name: 'Team Captain' };
 const SHEET_ID = 'sim-player-tracking';
-const RNR_ID = 'sim-2027-rnr';
+const RNR_ID = 'simSeason8RnRRegistrationSheet01';
 // The public team list: its own spreadsheet, anyone can view it (staff link it with team_list).
 const PUBLIC_ID = 'simPublicTeamList2027abcdef';
 const PUBLIC_URL = `https://docs.google.com/spreadsheets/d/${PUBLIC_ID}/edit`;
@@ -758,8 +758,11 @@ function resetWorld() {
   for (const id of Object.keys(books)) delete books[id];
   books[SHEET_ID] = makeBook(SHEET_ID, { onTouch: stamp });
   books[RNR_ID] = makeBook(RNR_ID, { onTouch: stamp });
-  books[RNR_ID].insertSheet('Sheet1');
+  // Like the real Season 8 RnR: tabs staff made by hand, linked in step 3 by their gid.
+  books[RNR_ID].insertSheet('S8 Registration');
+  books[RNR_ID].insertSheet('S8 Roster changes');
   books[PUBLIC_ID] = makeBook(PUBLIC_ID, { onTouch: stamp });
+  books[PUBLIC_ID].insertSheet('Season 8 Public Record');
   seedRosterTab();
   bot = makeBot();
 }
@@ -780,7 +783,8 @@ function seasonOptions() {
     rules: `http://localhost:${PORT}/rules`,
     vrs_standings: 'https://github.com/ValveSoftware/counter-strike_regional_standings',
     vrs_date: `${closes.getMonth() + 1}/${closes.getDate()}`,
-    team_list: PUBLIC_URL
+    sheet: `https://docs.google.com/spreadsheets/d/${RNR_ID}/edit?gid=0#gid=0`,
+    team_list: `${PUBLIC_URL}?gid=0#gid=0`
   };
 }
 

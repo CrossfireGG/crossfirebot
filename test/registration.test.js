@@ -324,36 +324,35 @@ test("the registrations tab block: Roster Tracking's columns, then the registrat
   };
   const block = registrationBlock(registration, { linkLabel: '…' });
   assert.equal(block.rows.length, 11, 'a Roster Tracking block');
-  assert.ok(block.rows.every((row) => row.length === 21), 'A-U');
+  assert.ok(block.rows.every((row) => row.length === 11), 'A-K');
   const [header, team, players] = block.rows;
-  assert.deepEqual(header.slice(0, 9), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo'], 'the same columns as Roster Tracking');
-  assert.deepEqual(players.slice(0, 11), ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', 'Discord ID', 'Date of Birth']);
+  assert.deepEqual(header, ['Team #4', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', 'Status', 'Applied EST', 'PayPal Email'], 'Team # in A1, Roster Tracking\'s columns without Abbreviation, then the registration\'s');
+  assert.deepEqual(players, ['Player Info', 'IGN', 'Discord', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', 'SteamID64', 'Full Name', 'Discord ID', 'DOB']);
   const at = (name) => cellText(team[header.indexOf(name)]);
   assert.deepEqual([team[0], at('Team'), at('Captain'), at('VRS')], ['Team Info', 'Alpha', 'cap', 'N/A']);
   assert.deepEqual(team[header.indexOf('FACEIT')], { text: 'faceit.com/...', url: `https://www.faceit.com/en/teams/${TEAM_ID}` });
   assert.deepEqual(team[header.indexOf('Logo')], { text: 'Logo', url: 'https://drive.google.com/file/d/LOGO/view' });
-  assert.equal(at('Registration #'), '4');
   assert.equal(at('Status'), 'PAID');
-  assert.deepEqual([block.statusColumn, block.statusColor], [11, '#b7e1cd'], 'the Status cell (K) turns green once paid');
+  assert.deepEqual([block.statusColumn, block.statusColor], [9, '#b7e1cd'], 'the Status cell (I) turns green once paid');
   assert.equal(registrationBlock({ ...registration, status: 'accepted' }).statusColor, null);
-  assert.equal(at('Applied'), 'Dec 5, 2026, 12:00 PM ET', 'when the team applied, Eastern');
-  assert.equal(at('Accepted'), 'Dec 5, 2026, 9:30 PM ET');
-  assert.equal(at('Paid'), 'Dec 7, 2026, 10:05 AM ET');
-  assert.deepEqual([at('Changed by'), at('Contact Email'), at('PayPal Email'), at('Captain Discord ID'), at('Registered by')], ['staffer', 'cap@example.com', 'pay@example.com', '200000000000000001', 'cap']);
-  assert.deepEqual([block.key, block.keyColumn], ['4', 10], 'found again by its Registration # in J');
+  assert.equal(at('Applied EST'), '12/05/2026 12:00 PM', 'when the team applied, Eastern');
+  assert.deepEqual(team[header.indexOf('PayPal Email')], { text: 'PAYPAL', url: 'mailto:pay@example.com' }, 'a link that says PAYPAL');
+  assert.ok(!JSON.stringify(block.rows).includes('cap@example.com'), 'no contact email column');
+  assert.deepEqual([block.key, block.keyColumn, block.keyOnHeader], ['Team #4', 1, true], 'found again by Team #4 in A1');
+  assert.equal(registrationBlock(null).rows[0][0], 'Team #', 'a blank block');
   const starter3 = block.rows[5];
   assert.deepEqual(starter3.slice(0, 3), ['Starter 3:', 'p3', 'user3']);
   assert.deepEqual(starter3[4], { text: '…', url: 'https://www.faceit.com/en/players/p3' });
   assert.deepEqual(starter3.slice(6, 10), ['United States', '76561198000000003', 'Player 3', '100000000000000003']);
   assert.deepEqual(block.rows[10].slice(0, 3), ['Coach:', '', ''], 'an empty slot');
   const blank = registrationBlock(null);
-  assert.deepEqual(blank.rows.map((row) => row[0]), ['', 'Team Info', 'Player Info', 'Starter 1:', 'Starter 2:', 'Starter 3:', 'Starter 4:', 'Starter 5:', 'Sub 1:', 'Sub 2:', 'Coach:'], 'labels only, for a new tab');
+  assert.deepEqual(blank.rows.map((row) => row[0]), ['Team #', 'Team Info', 'Player Info', 'Starter 1:', 'Starter 2:', 'Starter 3:', 'Starter 4:', 'Starter 5:', 'Sub 1:', 'Sub 2:', 'Coach:'], 'labels only, for a new tab');
   assert.ok(blank.rows[1].slice(1).every((cell) => cell === ''));
   assert.equal(registrationSheetName('Crossfire: Season 8'), 'Crossfire Season 8 Registrations');
   assert.deepEqual(seasonTabNames('Crossfire Season 8'), { registrations: 'Crossfire Season 8 Registrations', public: 'Crossfire Season 8 Registrations (Public)', roster: 'Crossfire Season 8 Roster Tracking' });
 });
 
-test('the public tab: paid teams in sign-up order, nothing private on it', () => {
+test('the public tab: every team once it submits, in sign-up order, nothing private on it', () => {
   const signUp = (number, status, name, extra = {}) => ({
     ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: '100000000000000002', captainName: 'cap', registrantId: 'r', registrantName: 'cap', nowIso: '2026-12-05T17:00:00.000Z' }),
     id: `reg${number}`,
@@ -363,10 +362,10 @@ test('the public tab: paid teams in sign-up order, nothing private on it', () =>
   });
   const all = [signUp(3, 'paid', 'Gamma'), signUp(1, 'paid', 'Alpha'), signUp(6, 'waitlist', 'Foxtrot'), signUp(2, 'declined', 'Beta', { declineReason: 'full' }), signUp(4, 'withdrawn', 'Delta'), signUp(5, 'accepted', 'Echo')];
   const blocks = publicRegistrationBlocks(all, { linkLabel: '…' });
-  assert.deepEqual(blocks.map((block) => block[1][1]), ['Alpha', 'Gamma'], 'only teams that have paid: not the waitlist, accepted, declined or withdrawn');
+  assert.deepEqual(blocks.map((block) => block[1][1]), ['Alpha', 'Gamma', 'Echo', 'Foxtrot'], 'waitlist, accepted and paid: not declined or withdrawn');
   const [header, team, players, starter1] = blocks[0];
-  assert.deepEqual(header, ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied']);
-  assert.deepEqual([team[2], team[7], team[8]], ['p2', 'Paid', 'Dec 5, 2026, 12:00 PM ET'], "the captain by their IGN, the status and when they applied");
+  assert.deepEqual(header, ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST']);
+  assert.deepEqual([team[2], team[7], team[8]], ['p2', 'Paid', '12/05/2026 12:00 PM'], "the captain by their IGN, the status and when they applied");
   assert.deepEqual(players, ['Player Info', 'IGN', 'Twitter', 'FACEIT', 'HLTV', 'Nationality', '', '', '']);
   assert.deepEqual([starter1[0], starter1[1], starter1[5]], ['Starter 1:', 'p1', 'United States']);
   const text = JSON.stringify(blocks);
@@ -418,7 +417,7 @@ test('dates of birth: on the form and the staff sheet, never on the staff card o
   assert.match(wizardView(draft, {}).description, /\*\*Starter 2\*\* · p2 \(Player 2\) · [^\n]* · born 03\/14\/2007 · SteamID64 76561198000000002 · no HLTV\n/);
   const registration = { ...buildRegistration(draft, { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 5 };
   const { rows } = registrationBlock(registration);
-  const dobColumn = rows[2].indexOf('Date of Birth');
+  const dobColumn = rows[2].indexOf('DOB');
   assert.equal(rows[4][dobColumn], '03/14/2007', 'Starter 2, on the registrations tab');
   assert.equal(rows[5][dobColumn], '01/02/2006', 'with an HLTV profile too');
   assert.ok(!JSON.stringify(publicRegistrationBlock(registration)).includes('2007'), 'never on the public tab');
@@ -545,16 +544,16 @@ test('sheet script: a new season gets its three tabs, copied from Roster Trackin
   assert.equal(books.rnr.getSheetByName(TABS.roster).getMaxRows(), 12, 'one block and its divider');
   assert.deepEqual([bg(books, TABS.roster, 1, 2), bg(books, TABS.roster, 12, 1)], [LOOK.head, LOOK.divider], 'the same look');
 
-  // The registrations tab: the registration's columns J-U look like column I; the box moved to W.
+  // The registrations tab: the registration's columns J-K look like column I; the box moved to M.
   const regs = books.rnr.text(TABS.registrations);
-  assert.deepEqual(regs[0].slice(8, 13), ['Logo', 'Registration #', 'Status', 'Applied', 'Accepted']);
-  assert.deepEqual(regs[2].slice(8, 11), ['Full Name', 'Discord ID', 'Date of Birth']);
-  assert.equal(regs[0][22], 'REGISTRATION LOG', 'where Roster Tracking has its history box (now W)');
-  assert.deepEqual([bg(books, TABS.registrations, 1, 10), bg(books, TABS.registrations, 1, 21), bg(books, TABS.registrations, 2, 15)], [LOOK.head, LOOK.head, LOOK.info]);
+  assert.deepEqual(regs[0].slice(7, 11), ['Logo', 'Status', 'Applied EST', 'PayPal Email']);
+  assert.deepEqual(regs[2].slice(8, 11), ['Full Name', 'Discord ID', 'DOB']);
+  assert.equal(regs[0][12], 'REGISTRATION LOG', 'where Roster Tracking has its history box (now M)');
+  assert.deepEqual([bg(books, TABS.registrations, 1, 10), bg(books, TABS.registrations, 1, 11), bg(books, TABS.registrations, 2, 11)], [LOOK.head, LOOK.head, LOOK.info]);
 
   // The public tab: its own headers, no history box.
   const pub = books.rnr.text(TABS.public);
-  assert.deepEqual(pub[0].slice(0, 9), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied']);
+  assert.deepEqual(pub[0].slice(0, 9), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'VRS', 'Logo', 'Status', 'Applied EST']);
   assert.ok(pub.every((row) => row.slice(9).every((cell) => cell === '')), 'nothing after I');
   assert.equal(books.rnr.getSheetByName(TABS.public).getRange(1, 11).getMergedRanges().length, 0);
 });
@@ -575,6 +574,7 @@ test('sheet script: sign-ups go in blocks with their times, the log gets a line,
       sheetName: TABS.registrations,
       key: block.key,
       keyColumn: block.keyColumn,
+      keyOnHeader: block.keyOnHeader,
       rows: block.rows,
       statusColumn: block.statusColumn,
       statusColor: block.statusColor,
@@ -587,31 +587,31 @@ test('sheet script: sign-ups go in blocks with their times, the log gets a line,
   const bravo = signUp(2, 'Bravo');
   assert.deepEqual([sync(alpha, [alpha], 'submitted').row, sync(bravo, [alpha, bravo], 'submitted').row], [2, 14], 'the first empty block, then a new one');
   let regs = books.rnr.text(TABS.registrations);
-  assert.deepEqual([regs[1][1], regs[1][9], regs[1][10], regs[1][11]], ['Alpha', '1', 'WAITLIST', 'Dec 5, 2026, 12:00 PM ET'], 'Team, Registration #, Status, Applied');
-  assert.deepEqual([regs[13][1], regs[13][11]], ['Bravo', 'Dec 6, 2026, 12:00 PM ET']);
+  assert.deepEqual([regs[0][0], regs[1][1], regs[1][8], regs[1][9]], ['Team #1', 'Alpha', 'WAITLIST', '12/05/2026 12:00 PM'], 'Team #, Team, Status, Applied EST');
+  assert.deepEqual([regs[12][0], regs[13][1], regs[13][9]], ['Team #2', 'Bravo', '12/06/2026 12:00 PM']);
   assert.equal(books.rnr.cell(TABS.registrations, 4, 8).v, '76561198000000001', 'SteamID64 kept as text, every digit');
   assert.equal(books.rnr.cell(TABS.registrations, 4, 10).v, '100000000000000001', 'Discord ID too');
   assert.equal(books.rnr.link(TABS.registrations, 4, 5), 'https://www.faceit.com/en/players/p1');
   assert.deepEqual([bg(books, TABS.registrations, 13, 2), bg(books, TABS.registrations, 12, 1)], [LOOK.head, LOOK.divider], 'the new block and its divider look like the first');
-  assert.deepEqual(regs.slice(1, 3).map((row) => row[22]), ['Dec 5, 2026, 12:00 PM ET · #1 Alpha · Applied · by alphacap', 'Dec 6, 2026, 12:00 PM ET · #2 Bravo · Applied · by bravocap'], 'REGISTRATION LOG');
+  assert.deepEqual(regs.slice(1, 3).map((row) => row[12]), ['Dec 5, 2026, 12:00 PM ET · #1 Alpha · Applied · by alphacap', 'Dec 6, 2026, 12:00 PM ET · #2 Bravo · Applied · by bravocap'], 'REGISTRATION LOG');
 
   // Alpha is accepted, then Bravo declined: Alpha's own block is updated; Bravo drops off the public tab.
   const accepted = { ...alpha, status: 'accepted', acceptedAt: '2026-12-08T15:00:00.000Z', statusChangedAt: '2026-12-08T15:00:00.000Z', statusChangedByName: 'staffer' };
-  assert.equal(sync(accepted, [accepted, bravo], 'accept').row, 2, 'found again by its Registration #');
+  assert.equal(sync(accepted, [accepted, bravo], 'accept').row, 2, 'found again by Team #1');
   const declined = { ...bravo, status: 'declined', declineReason: 'Full', statusChangedAt: '2026-12-08T16:00:00.000Z', statusChangedByName: 'staffer' };
   const last = sync(declined, [accepted, declined], 'decline');
   assert.deepEqual([last.row, last.logged], [14, true]);
   regs = books.rnr.text(TABS.registrations);
-  assert.deepEqual([regs[1][10], regs[1][12], regs[13][10], regs[13][16]], ['ACCEPTED', 'Dec 8, 2026, 10:00 AM ET', 'DECLINED', 'Full']);
-  assert.equal(regs[4][22], 'Dec 8, 2026, 11:00 AM ET · #2 Bravo · Declined: Full · by staffer');
-  assert.equal(books.rnr.text(TABS.public)[1][1], '', 'nobody has paid: nobody on the public tab');
+  assert.deepEqual([regs[1][8], regs[13][8]], ['ACCEPTED', 'DECLINED']);
+  assert.equal(regs[4][12], 'Dec 8, 2026, 11:00 AM ET · #2 Bravo · Declined: Full · by staffer', 'the reason and who declined are in the log');
+  assert.deepEqual(books.rnr.text(TABS.public).filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Alpha'], 'Bravo dropped off the public tab (its old block is cleared)');
 
-  // Alpha pays: PAID in green on the registrations tab, and onto the public tab.
+  // Alpha pays: PAID in green on the registrations tab, and Paid on the public tab.
   const paid = { ...accepted, status: 'paid', paidAt: '2026-12-09T15:00:00.000Z', statusChangedAt: '2026-12-09T15:00:00.000Z' };
   assert.equal(sync(paid, [paid, declined], 'paid').row, 2);
-  assert.deepEqual([books.rnr.text(TABS.registrations)[1][10], bg(books, TABS.registrations, 2, 11)], ['PAID', '#b7e1cd']);
+  assert.deepEqual([books.rnr.text(TABS.registrations)[1][8], bg(books, TABS.registrations, 2, 9)], ['PAID', '#b7e1cd']);
   const pub = books.rnr.text(TABS.public);
-  assert.deepEqual([pub[1][1], pub[1][2], pub[1][7], pub[1][8]], ['Alpha', 'p1', 'Paid', 'Dec 5, 2026, 12:00 PM ET']);
+  assert.deepEqual([pub[1][1], pub[1][2], pub[1][7], pub[1][8]], ['Alpha', 'p1', 'Paid', '12/05/2026 12:00 PM']);
   assert.equal(pub.length, 11, 'one team');
   assert.ok(!JSON.stringify(pub).includes('76561198000000001') && !JSON.stringify(pub).includes('cap@example.com'));
 });
@@ -636,7 +636,7 @@ test('sheet script: a tab staff emptied completely starts again at the top', () 
   }
   const registration = { ...buildRegistration(fullDraft(), { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: 'reg1', number: 1, status: 'paid' };
   const block = registrationBlock(registration);
-  const result = call('syncRegistration', { sheetName: TABS.registrations, key: block.key, keyColumn: block.keyColumn, rows: block.rows, publicSheetName: TABS.public, publicBlocks: publicRegistrationBlocks([registration]) });
+  const result = call('syncRegistration', { sheetName: TABS.registrations, key: block.key, keyColumn: block.keyColumn, keyOnHeader: block.keyOnHeader, rows: block.rows, publicSheetName: TABS.public, publicBlocks: publicRegistrationBlocks([registration]) });
   assert.deepEqual([result.ok, result.row, result.publicError], [true, 2, undefined]);
   assert.deepEqual([books.rnr.text(TABS.registrations)[1][1], books.rnr.text(TABS.public)[1][1]], ['Alpha', 'Alpha']);
 });
@@ -648,23 +648,23 @@ test('sheet script: tabs staff made, linked by their gid, are used as they are',
   const signUp = (number, name, status) => ({ ...buildRegistration({ ...fullDraft(), team: { ...fullDraft().team, name } }, { captainId: 'c1', captainName: 'cap', registrantId: 'c1', registrantName: 'cap' }), id: `reg${number}`, number, status });
   const sync = (registration, all) => {
     const block = registrationBlock(registration);
-    return call('syncRegistration', { sheetGid: regTab.getSheetId(), key: block.key, keyColumn: block.keyColumn, rows: block.rows, statusColumn: block.statusColumn, statusColor: block.statusColor, logLine: 'x', publicSheetGid: pubTab.getSheetId(), publicBlocks: publicRegistrationBlocks(all) });
+    return call('syncRegistration', { sheetGid: regTab.getSheetId(), key: block.key, keyColumn: block.keyColumn, keyOnHeader: block.keyOnHeader, rows: block.rows, statusColumn: block.statusColumn, statusColor: block.statusColor, logLine: 'x', publicSheetGid: pubTab.getSheetId(), publicBlocks: publicRegistrationBlocks(all) });
   };
   const alpha = signUp(1, 'Alpha', 'waitlist');
   const bravo = signUp(2, 'Bravo', 'paid');
   assert.deepEqual([sync(alpha, [alpha]).row, sync(bravo, [alpha, bravo]).row], [2, 14], 'block after block on the empty tab');
   assert.deepEqual(books.rnr.sheets.map((sheet) => sheet.name), ['S8 Registration', 'Public Record'], 'no season tabs made');
   const regs = books.rnr.text('S8 Registration');
-  assert.deepEqual([regs[1][1], regs[1][10], regs[13][1], regs[13][10]], ['Alpha', 'WAITLIST', 'Bravo', 'PAID']);
-  assert.deepEqual([bg(books, 'S8 Registration', 2, 11), bg(books, 'S8 Registration', 14, 11)], [null, '#b7e1cd'], 'only the paid team is green');
-  assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Bravo'], 'paid teams only');
+  assert.deepEqual([regs[0][0], regs[1][1], regs[1][8], regs[12][0], regs[13][1], regs[13][8]], ['Team #1', 'Alpha', 'WAITLIST', 'Team #2', 'Bravo', 'PAID']);
+  assert.deepEqual([bg(books, 'S8 Registration', 2, 9), bg(books, 'S8 Registration', 14, 9)], [null, '#b7e1cd'], 'only the paid team is green');
+  assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Alpha', 'Bravo'], 'every team that submitted');
   // Alpha pays later: green too, and on the public record in sign-up order.
   const alphaPaid = { ...alpha, status: 'paid' };
   assert.equal(sync(alphaPaid, [alphaPaid, bravo]).row, 2);
-  assert.equal(bg(books, 'S8 Registration', 2, 11), '#b7e1cd');
+  assert.equal(bg(books, 'S8 Registration', 2, 9), '#b7e1cd');
   assert.deepEqual(books.rnr.text('Public Record').filter((row) => row[0] === 'Team Info').map((row) => row[1]), ['Alpha', 'Bravo']);
   // A tab that was deleted: says so.
-  const gone = call('syncRegistration', { sheetGid: 4242, key: '1', keyColumn: 10, rows: registrationBlock(alpha).rows });
+  const gone = call('syncRegistration', { sheetGid: 4242, key: '1', keyColumn: 9, rows: registrationBlock(alpha).rows });
   assert.equal(gone.ok, false);
   assert.match(gone.error, /registration tab \(gid 4242\) is not on the sheet any more/);
 });
@@ -679,7 +679,7 @@ test('sheet links: a link to one tab carries its gid', () => {
 test('sheet script: without access to Roster Tracking the season tabs are made plain', () => {
   const { books, setup } = seasonScript({ template: false });
   assert.equal(setup().created.length, 3);
-  assert.deepEqual(books.rnr.text(TABS.registrations)[0].slice(0, 11), ['', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Abbreviation', 'Logo', 'Registration #', 'Status']);
-  assert.equal(books.rnr.text(TABS.registrations)[0][22], 'REGISTRATION LOG');
+  assert.deepEqual(books.rnr.text(TABS.registrations)[0].slice(0, 11), ['Team #', 'Team', 'Captain', 'Twitter', 'FACEIT', 'HLTV', 'VRS', 'Logo', 'Status', 'Applied EST', 'PayPal Email']);
+  assert.equal(books.rnr.text(TABS.registrations)[0][12], 'REGISTRATION LOG');
   assert.equal(books.rnr.text(TABS.roster)[1][0], 'Team Info');
 });
