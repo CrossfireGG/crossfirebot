@@ -831,9 +831,15 @@ function modalFields(json, answers) {
       }
     }
     if (component.type === 22 || component.type === 3) raw.values = Array.isArray(answer) ? answer.map(String) : [];
+    // A channel menu: the channels picked, as Discord sends them (resolved, like users).
+    if (component.type === 8) {
+      raw.values = (Array.isArray(answer) ? answer : []).map(String).filter((id) => CHANNELS.some((channel) => channel.id === id));
+      resolved.channels = resolved.channels || {};
+      for (const id of raw.values) resolved.channels[id] = { id, type: 0, name: CHANNELS.find((channel) => channel.id === id).name, guild_id: GUILD_ID, permissions: '0' };
+    }
     return { type: 18, id: index * 2 + 1, component: raw };
   });
-  const transformClient = { users: { _add: (user) => userObject(members.get(user.id)) } };
+  const transformClient = { users: { _add: (user) => userObject(members.get(user.id)) }, channels: { _add: (channel) => channelObject(String(channel.id)) || channel } };
   return new ModalSubmitFields(components.map((component) => ModalSubmitInteraction.transformComponent(component, resolved, { client: transformClient, guild: null })), resolved);
 }
 
@@ -854,7 +860,7 @@ function answerProblems(json, answers) {
       const min = component.min_values ?? (required ? 1 : 0);
       if (count < min) out.push(`Tick ${min === 1 ? 'a box' : `${min} boxes`} in "${part.label}".`);
       if (count > (component.max_values ?? 99)) out.push(`Too many boxes ticked in "${part.label}".`);
-    } else if ([3, 5, 19].includes(component.type)) {
+    } else if ([3, 5, 8, 19].includes(component.type)) {
       const min = required ? Math.max(1, component.min_values ?? 1) : (component.min_values ?? 0);
       if (count < min) out.push(`"${part.label}" is required.`);
       if (count > (component.max_values ?? 1)) out.push(`"${part.label}" takes ${component.max_values ?? 1} at most.`);
@@ -1024,6 +1030,7 @@ async function view() {
       channels: Object.fromEntries(CHANNELS.map((channel) => [channel.id, channel.name]))
     },
     channels: CHANNELS,
+    publicSheetUrl: PUBLIC_URL,
     messages: messages.filter((message) => !message.deleted).map((message) => ({ id: message.id, channelId: message.channelId, at: message.at, edits: message.edits, seq: message.seq, label: message.label, replyTo: message.replyTo, pinged: message.pinged, ...plainPayload(message.payload) })),
     ephemerals: ephemerals.filter((entry) => !entry.dismissed).map((entry) => ({ id: entry.id, userId: entry.userId, channelId: entry.channelId, at: entry.at, edits: entry.edits, seq: entry.seq, label: entry.label, thinking: Boolean(entry.thinking), ...plainPayload(entry.payload) })),
     dms,

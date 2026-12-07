@@ -125,13 +125,13 @@ function setup({ now = () => NOW } = {}) {
     return { ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) };
   };
   const registration = createRegistration({ client, config, faceit, scheduleSheet, isStaff: (member) => Boolean(member?.staff), now });
-  return { registration, channels, dms, sheet, members, role, participant, roleCache, absent, join };
+  return { registration, channels, dms, sheet, members, role, participant, roleCache, absent, join, config, client, faceit, scheduleSheet };
 }
 
 const captain = { id: '200000000000000001', username: 'alphacap', bot: false };
 const staff = { id: '200000000000000009', username: 'admin', bot: false };
 
-function interaction({ customId = null, user = captain, values = null, text = {}, users = {}, files = {}, checks = {}, options = {}, channel = null, modal = false, member = null, fromMessage = false }) {
+function interaction({ customId = null, user = captain, values = null, text = {}, users = {}, files = {}, checks = {}, picked = {}, options = {}, channel = null, modal = false, member = null, fromMessage = false }) {
   const log = { replies: [], updates: [], edits: [], followUps: [], modals: [] };
   const self = {
     customId,
@@ -156,7 +156,8 @@ function interaction({ customId = null, user = captain, values = null, text = {}
       getTextInputValue: (id) => { if (!(id in text)) throw new Error(`no field ${id}`); return text[id]; },
       getSelectedUsers: (id) => (users[id] ? collection(users[id]) : null),
       getUploadedFiles: (id) => (files[id] ? collection(files[id]) : null),
-      getCheckboxGroup: (id) => checks[id] || []
+      getCheckboxGroup: (id) => checks[id] || [],
+      getSelectedChannels: (id) => (picked[id] ? collection([{ id: picked[id] }]) : null)
     },
     options: {
       getString: (name) => options[name] ?? null,
@@ -740,7 +741,7 @@ test('registration: posted before it opens, the Register button turns on at the 
   clock = Date.parse('2027-01-16T05:30:00Z');
   await registration.tick();
   assert.equal(button().disabled, true);
-  assert.match(panel.payload.embeds[0].description, /🔒 Crossfire Season 15 registration closed on January 15, 2027\./);
+  assert.match(panel.payload.embeds[0].description, /🔒 Crossfire Season 15 registration closed Jan 15, 2027, 11:59 PM ET\./);
 
   // Staff can open it straight away instead.
   clock = NOW;
@@ -751,12 +752,48 @@ test('registration: posted before it opens, the Register button turns on at the 
   assert.deepEqual([button().disabled, button().label], [false, 'Register Your Team']);
 });
 
-test('registration: staff set it up with one form, the channel menus, then Post', async () => {
+test('registration: at the season start, roster changes switch to the season Roster Tracking tab, and stay after a restart', async () => {
+  let clock = NOW;
+  const world = setup({ now: () => clock });
+  const { registration, channels, config } = world;
+  const starts = Date.parse('2027-01-21T00:00:00Z'); // Jan 20, 7 PM ET
+  await store.saveRegistrationSettings({ season: 'Crossfire Season 9', open: true, panelMessageId: null, seasonStartsAt: new Date(starts).toISOString(), spreadsheetId: 'rnr2027', reviewChannelId: 'review', rosterTab: null });
+
+  // Before the start: the tab from ROSTER_SPREADSHEET_ID / ROSTER_SHEET_NAME.
+  await registration.tick();
+  assert.deepEqual([config.rosterSpreadsheetId, config.rosterSheetName], ['roster', 'Roster Tracking']);
+  assert.equal(channels.review.sent.length, 0);
+
+  // At the start: the season's own tab on the registration sheet, and staff are told.
+  clock = starts + 60_000;
+  await registration.tick();
+  assert.deepEqual([config.rosterSpreadsheetId, config.rosterSheetName], ['rnr2027', 'Crossfire Season 9 Roster Tracking']);
+  assert.equal(channels.review.sent.at(-1).payload.content, '📋 **Crossfire Season 9** has started. Roster changes now use the "Crossfire Season 9 Roster Tracking" tab (before: "Roster Tracking").');
+  assert.deepEqual((await store.getRegistrationSettings()).rosterTab, { spreadsheetId: 'rnr2027', sheetName: 'Crossfire Season 9 Roster Tracking', season: 'Crossfire Season 9', since: new Date(clock).toISOString() });
+  await registration.tick();
+  assert.equal(channels.review.sent.length, 1, 'once');
+
+  // A restart: the bot starts with ROSTER_SHEET_NAME again, and goes back to the season's tab.
+  const restarted = { ...config, rosterSpreadsheetId: 'roster', rosterSheetName: 'Roster Tracking' };
+  const again = createRegistration({ client: world.client, config: restarted, faceit: world.faceit, scheduleSheet: world.scheduleSheet, isStaff: () => true, now: () => clock });
+  again.start();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([restarted.rosterSpreadsheetId, restarted.rosterSheetName], ['rnr2027', 'Crossfire Season 9 Roster Tracking']);
+
+  // The next season set up while this one runs: roster changes stay here until it starts.
+  await store.saveRegistrationSettings({ season: 'Crossfire Season 10', seasonStartsAt: '2027-06-01T00:00:00.000Z' });
+  await registration.tick();
+  assert.equal(config.rosterSheetName, 'Crossfire Season 9 Roster Tracking');
+  await store.saveRegistrationSettings({ season: null, open: false, seasonStartsAt: null, spreadsheetId: null, rosterTab: null });
+});
+
+test('registration: staff set it up in three steps, then Post', async () => {
   const { registration, channels } = setup();
   channels.signups = makeChannel('signups');
-  await store.saveRegistrationSettings({ season: null, open: false, panelChannelId: null, panelMessageId: null, opensAt: null, closesOn: null, fee: '', paymentLink: '', cap: null, reviewChannelId: null, rulesUrl: '', vrsUrl: '' });
+  await store.saveRegistrationSettings({ season: null, open: false, panelChannelId: null, panelMessageId: null, opensAt: null, closesOn: null, closesAt: null, seasonStartsAt: null, sheetUrl: '', spreadsheetId: null, fee: '', paymentLink: '', cap: null, reviewChannelId: null, rulesUrl: '', vrsUrl: '' });
   const as = (extra) => interaction({ user: staff, member: { id: staff.id, staff: true }, ...extra });
   const ids = (payload) => payload.components.map((row) => row.components.map((component) => component.custom_id));
+  const fieldIds = (modal) => modal.components.map((entry) => entry.component.custom_id);
   let shown = null;
   const click = async (extra) => {
     const event = as(extra);
@@ -765,38 +802,52 @@ test('registration: staff set it up with one form, the channel menus, then Post'
     return event;
   };
 
-  // /cf registration with nothing after it pops up one form: what changes each season.
+  // Step 1 pops up straight from /cf registration: the season and its dates.
   const command = as({ channel: channels.review, options: {} });
   await registration.handleCommand(command);
-  assert.deepEqual(command.log.modals[0].components.map((entry) => entry.component.custom_id), ['season', 'fee', 'paymentLink', 'opens', 'closes']);
-  assert.equal(command.log.modals[0].title, 'Registration setup');
-  const first = await click({ customId: 'reg_setm_main', modal: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', opens: 'whenever', closes: '1/15' } });
-  assert.equal(first.log.deferReply.ephemeral, true, 'the setup panel, only for this person');
-  assert.equal(shown.embeds[0].title, '📝 Registration setup');
+  assert.deepEqual(fieldIds(command.log.modals[0]), ['season', 'opens', 'closes', 'seasonStarts', 'cap']);
+  assert.equal(command.log.modals[0].title, 'Step 1 of 3: Season & dates');
+  const first = await click({ customId: 'reg_setm_main', modal: true, text: { season: 'Crossfire Season 16', opens: 'whenever', closes: '1/15 6pm', seasonStarts: '1/20 7pm', cap: '32' } });
+  assert.equal(first.log.deferReply.ephemeral, true, 'the setup message, only for this person');
+  assert.equal(shown.embeds[0].title, '📝 Registration setup: step 1 of 3 done');
+  assert.match(shown.embeds[0].description, /^✅ 1\. Season & dates {3}➡️ 2\. Payment & links {3}⬜ 3\. Sheets & channels/);
   assert.match(shown.embeds[0].description, /\*\*Live now:\*\* nothing yet/);
-  assert.deepEqual(ids(shown), [['reg_set_where'], ['reg_set_review'], ['reg_set_main', 'reg_set_more'], ['reg_set_post', 'reg_set_list', 'reg_set_undo']]);
-  assert.equal(shown.components[0].components[0].type, 8, 'a channel menu');
-  assert.match(shown.embeds[0].description, /⚠️ Couldn't read \*\*Sign-ups open at\*\* "whenever"/);
-  assert.match(shown.embeds[0].description, /⚠️ Give the review channel \(the second menu\)/);
-  assert.equal(shown.components[3].components[0].disabled, true, "Post stays off while something's wrong");
+  assert.deepEqual(ids(shown), [['reg_set_more', 'reg_set_main']], 'Next, and back to step 1');
+  assert.equal(shown.components[0].components[0].label, 'Next: 2. Payment & links');
+  assert.match(shown.embeds[0].description, /⚠️ Couldn't read \*\*Sign-ups open at\*\* "whenever"/, 'a mistake shows straight away');
+  assert.doesNotMatch(shown.embeds[0].description, /review channel/, "the review channel isn't asked yet");
+  // Fixed from the same step.
+  await click({ customId: 'reg_setm_main', modal: true, fromMessage: true, text: { season: 'Crossfire Season 16', opens: '12/7 7pm', closes: '1/15 6pm', seasonStarts: '1/20 7pm', cap: '32' } });
+  assert.doesNotMatch(shown.embeds[0].description, /⚠️ Couldn't/, 'fixed');
+  assert.match(shown.embeds[0].description, /\*\*Closes:\*\* Jan 15, 2027, 6:00 PM ET/);
+  assert.match(shown.embeds[0].description, /\*\*Roster changes use:\*\* "Roster Tracking" · switches to "Crossfire Season 16 Roster Tracking" when the season starts/);
 
-  // The menus pick the channels.
-  await click({ customId: 'reg_set_where', values: ['signups'] });
-  await click({ customId: 'reg_set_review', values: ['review'] });
+  // Step 2: payment and links.
+  const two = await click({ customId: 'reg_set_more' });
+  assert.deepEqual(fieldIds(two.log.modals[0]), ['fee', 'paymentLink', 'rulesUrl', 'vrsUrl', 'vrsDate']);
+  assert.equal(two.log.modals[0].title, 'Step 2 of 3: Payment & links');
+  await click({ customId: 'reg_setm_more', modal: true, fromMessage: true, text: { fee: '$200 per team', paymentLink: 'https://paypal.me/cf', rulesUrl: '', vrsUrl: '', vrsDate: two.log.modals[0].components[4].component.value || '' } });
+  assert.deepEqual(ids(shown), [['reg_set_sheets', 'reg_set_more']]);
+
+  // Step 3: the sheets and both channels, picked in the form.
+  const three = await click({ customId: 'reg_set_sheets' });
+  assert.deepEqual(fieldIds(three.log.modals[0]), ['sheetUrl', 'teamListUrl', 'panelChannel', 'reviewChannel']);
+  assert.deepEqual(three.log.modals[0].components.slice(2).map((entry) => [entry.component.type, entry.component.required]), [[8, true], [8, true]], 'two channel menus');
+  assert.deepEqual(three.log.modals[0].components[2].component.default_values, [{ id: 'review', type: 'channel' }], 'the panel defaults to where the command was run');
+  const sheetLink = 'https://docs.google.com/spreadsheets/d/1RnR2027RnR2027RnR2027RnR2027xyz/edit';
+  await click({ customId: 'reg_setm_sheets', modal: true, fromMessage: true, text: { sheetUrl: sheetLink, teamListUrl: '' }, picked: { panelChannel: 'signups', reviewChannel: 'review' } });
+  assert.equal(shown.embeds[0].title, '📝 Registration setup');
+  assert.match(shown.embeds[0].description, /^✅ 1\. Season & dates {3}✅ 2\. Payment & links {3}✅ 3\. Sheets & channels/);
   assert.match(shown.embeds[0].description, /\*\*Panel channel:\*\* <#signups>/);
   assert.match(shown.embeds[0].description, /\*\*Review channel:\*\* <#review>/);
-  assert.deepEqual(shown.components[0].components[0].default_values, [{ id: 'signups', type: 'channel' }]);
-
-  // The form again from the panel, filled in with what's set; and More options.
-  const again = await click({ customId: 'reg_set_main' });
-  assert.deepEqual(again.log.modals[0].components.map((entry) => entry.component.value), ['Crossfire Season 16', '$200 per team', 'https://paypal.me/cf', undefined, '1/15/2027']);
-  await click({ customId: 'reg_setm_main', modal: true, fromMessage: true, text: { season: 'Crossfire Season 16', fee: '$200 per team', paymentLink: 'https://paypal.me/cf', opens: '12/7 7pm', closes: '1/15/2027' } });
-  const more = await click({ customId: 'reg_set_more' });
-  assert.deepEqual(more.log.modals[0].components.map((entry) => entry.component.custom_id), ['cap', 'rulesUrl', 'vrsUrl', 'vrsDate', 'teamListUrl']);
-  await click({ customId: 'reg_setm_more', modal: true, fromMessage: true, text: { cap: '32', rulesUrl: '', vrsUrl: '', vrsDate: more.log.modals[0].components[3].component.value || '', teamListUrl: '' } });
+  assert.match(shown.embeds[0].description, new RegExp(`\\*\\*Registration sheet:\\*\\* ${sheetLink.replace(/[.?/]/g, '\\$&')}`));
   assert.doesNotMatch(shown.embeds[0].description, /⚠️/);
-  assert.match(shown.embeds[0].description, /✏️ \*\*Changed here, not live yet:\*\* season, fee, payment link, cap, opening time, close date, review channel\. Press \*\*Post the panel\*\*/);
+  assert.match(shown.embeds[0].description, /✏️ \*\*Changed here, not live yet:\*\* season, fee, payment link, cap, opening time, closing time, season start, registration sheet, review channel\. Press \*\*Post the panel\*\*/);
+  assert.deepEqual(ids(shown), [['reg_set_main', 'reg_set_more', 'reg_set_sheets'], ['reg_set_post', 'reg_set_list', 'reg_set_undo']]);
   assert.equal(channels.signups.sent.length, 0, 'nothing is live before Post');
+  // A step reopened is filled in with what's set.
+  const again = await click({ customId: 'reg_set_main' });
+  assert.deepEqual(again.log.modals[0].components.map((entry) => entry.component.value), ['Crossfire Season 16', '12/7/2026 7:00 PM', '1/15/2027 6:00 PM', '1/20/2027 7:00 PM', '32']);
 
   // Post: the panel goes up in the picked channel, before its opening time.
   const post = await click({ customId: 'reg_set_post' });
@@ -805,14 +856,16 @@ test('registration: staff set it up with one form, the channel menus, then Post'
   const panel = channels.signups.sent[0];
   assert.deepEqual([panel.payload.components[0].components[0].label, panel.payload.components[0].components[0].disabled], ['Opens Dec 7, 2026, 7:00 PM ET', true]);
   assert.match(panel.payload.embeds[0].description, /Entry is \*\*\$200 per team\*\*\..*Spots are limited to \*\*32 teams\*\*/s);
+  assert.match(panel.payload.embeds[0].description, /Registration closes \*\*Jan 15, 2027, 6:00 PM ET\*\*/);
   assert.match(shown.embeds[0].description, /\*\*Live now:\*\* Crossfire Season 16 · opens <t:\d+:F>.* · panel in <#signups>/);
-  assert.deepEqual(ids(shown)[3], ['reg_set_post', 'reg_set_close', 'reg_set_list']);
-  assert.equal(shown.components[3].components[0].label, 'Update the panel');
+  assert.deepEqual(ids(shown)[1], ['reg_set_post', 'reg_set_close', 'reg_set_list']);
+  assert.equal(shown.components[1].components[0].label, 'Update the panel');
+  assert.equal((await store.getRegistrationSettings()).spreadsheetId, '1RnR2027RnR2027RnR2027RnR2027xyz', 'the sheet picked is kept');
 
   // A change, then Update: the same message is edited.
-  await click({ customId: 'reg_setm_main', modal: true, fromMessage: true, text: { season: 'Crossfire Season 16', fee: '$250 per team', paymentLink: 'https://paypal.me/cf', opens: '12/7/2026 7:00 PM', closes: '1/15/2027' } });
+  await click({ customId: 'reg_setm_more', modal: true, fromMessage: true, text: { fee: '$250 per team', paymentLink: 'https://paypal.me/cf', rulesUrl: '', vrsUrl: '', vrsDate: two.log.modals[0].components[4].component.value || '' } });
   assert.match(shown.embeds[0].description, /not live yet:\*\* fee\./);
-  assert.ok(ids(shown)[3].includes('reg_set_undo'));
+  assert.ok(ids(shown)[1].includes('reg_set_undo'));
   await click({ customId: 'reg_set_post' });
   assert.equal(channels.signups.sent.length, 1);
   assert.match(panel.payload.embeds[0].description, /\$250 per team/);
@@ -823,7 +876,7 @@ test('registration: staff set it up with one form, the channel menus, then Post'
   await click({ customId: 'reg_set_close' });
   assert.match(shown.content, /^🔒 \*\*Crossfire Season 16\*\* registration is closed/);
   assert.equal(panel.payload.components[0].components[0].disabled, true);
-  assert.equal(shown.components[3].components[0].label, 'Post the panel');
+  assert.equal(shown.components[1].components[0].label, 'Post the panel');
 
   // Only staff, and only with a setup open.
   const outsider = interaction({ customId: 'reg_set_post', user: captain });

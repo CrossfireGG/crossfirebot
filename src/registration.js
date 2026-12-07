@@ -53,19 +53,38 @@ export function emptyDraft(season, userId) {
 // A time in Discord's own format: each person sees it in their time zone, with a countdown.
 export const discordTime = (ms) => `<t:${Math.floor(ms / 1000)}:F> (<t:${Math.floor(ms / 1000)}:R>)`;
 const opensMs = (settings) => Date.parse(settings?.opensAt || '');
+// When sign-ups stop: closesAt (a date and time, Eastern), or the end of an older closesOn day.
+export function closesMs(settings = {}) {
+  const at = Date.parse(settings?.closesAt || '');
+  if (Number.isFinite(at)) return at;
+  return settings?.closesOn ? easternTimeToMs(settings.closesOn, '23:59') + 59_999 : NaN;
+}
+// "Dec 19, 2026, 11:59 PM ET": the closing time as staff and teams read it.
+const closesText = (settings) => (settings?.closesAt ? formatEastern(settings.closesAt) : `end of ${formatLongDate(settings.closesOn)} ET`);
 
 // Open or closed right now, and why not. Before the opening time (opensAt) it's `upcoming`: the
-// panel is up but its button is off. A close date is the last day (Eastern) to register.
+// panel is up but its button is off. After the closing time sign-ups stop.
 export function registrationState(settings = {}, now = Date.now()) {
   if (!settings?.season) return { open: false, reason: "Registration isn't open." };
   if (!settings.open) return { open: false, reason: `${settings.season} registration is closed.` };
   if (now < opensMs(settings)) {
     return { open: false, upcoming: true, opensMs: opensMs(settings), reason: `${settings.season} registration opens ${discordTime(opensMs(settings))}.` };
   }
-  if (settings.closesOn && easternDateKey(new Date(now)) > settings.closesOn) {
-    return { open: false, reason: `${settings.season} registration closed on ${formatLongDate(settings.closesOn)}.` };
+  if (now > closesMs(settings)) {
+    return { open: false, reason: settings.closesAt ? `${settings.season} registration closed ${formatEastern(settings.closesAt)}.` : `${settings.season} registration closed on ${formatLongDate(settings.closesOn)}.` };
   }
   return { open: true, reason: null };
+}
+
+// When sign-ups stop, as staff type it (Eastern time): "1/15 11:59pm", or a date alone for the end
+// of that day (11:59 PM). -> ms, or null.
+export function parseClosesAt(text, now = Date.now()) {
+  const value = String(text || '').trim();
+  if (!value) return null;
+  const today = easternDateKey(new Date(now));
+  const dateOnly = parseSeasonDate(value.replace(/\s*\b(et|est|edt|eastern)\b\.?$/i, '').trim(), { defaultYear: Number(today.slice(0, 4)), after: today });
+  if (dateOnly) return easternTimeToMs(dateOnly, '23:59');
+  return parseOpensAt(value, now);
 }
 
 // When sign-ups start, as staff type it (Eastern time): "1/5 7pm", "Jan 5, 2027 at 7:30 PM ET",
@@ -85,7 +104,8 @@ export function parseOpensAt(text, now = Date.now()) {
 }
 
 // The settings after `/cf registration action:open`: only the options given change, "none" clears
-// one. options: { season, fee, paymentLink, opens, closes, cap, reviewChannelId, rulesUrl, vrsUrl, vrsDate, teamListUrl }.
+// one. options: { season, fee, paymentLink, opens, closes, seasonStarts, sheetUrl, cap, reviewChannelId, rulesUrl, vrsUrl,
+// vrsDate, teamListUrl }.
 export function planRegistrationSettings(existing = {}, options = {}, { now = Date.now() } = {}) {
   const next = { ...existing };
   const errors = [];
@@ -100,13 +120,39 @@ export function planRegistrationSettings(existing = {}, options = {}, { now = Da
   }
   if (options.closes != null) {
     if (clearWord(options.closes)) {
+      next.closesAt = null;
       next.closesOn = null;
     } else {
-      const today = easternDateKey(new Date(now));
-      const key = parseSeasonDate(options.closes, { defaultYear: Number(today.slice(0, 4)), after: today });
-      if (!key) errors.push(`Couldn't read \`closes:\` "${options.closes}". Try 1/15 or 1/15/2027.`);
-      else if (key < today) errors.push(`\`closes:\` ${formatLongDate(key)} is in the past.`);
-      else next.closesOn = key;
+      const ms = parseClosesAt(options.closes, now);
+      if (ms == null) errors.push(`Couldn't read \`closes:\` "${options.closes}". Try 1/15 11:59pm (Eastern time), or 1/15 for the end of that day.`);
+      else if (ms <= now) errors.push(`\`closes:\` ${formatEastern(new Date(ms).toISOString())} is in the past.`);
+      else {
+        next.closesAt = new Date(ms).toISOString();
+        next.closesOn = null;
+      }
+    }
+  }
+  // When the season starts: the bot switches roster changes to the season's Roster Tracking tab.
+  if (options.seasonStarts != null) {
+    if (clearWord(options.seasonStarts)) {
+      next.seasonStartsAt = null;
+    } else {
+      const ms = parseOpensAt(options.seasonStarts, now);
+      if (ms == null) errors.push(`Couldn't read \`season_starts:\` "${options.seasonStarts}". Try 1/20 7pm (Eastern time).`);
+      else if (ms <= now) errors.push(`\`season_starts:\` ${formatEastern(new Date(ms).toISOString())} has already passed.`);
+      else next.seasonStartsAt = new Date(ms).toISOString();
+    }
+  }
+  // The registration spreadsheet (the season's tabs go there); blank = the bot's REGISTRATION_SPREADSHEET_ID.
+  if (options.sheetUrl != null) {
+    if (clearWord(options.sheetUrl)) {
+      next.sheetUrl = '';
+      next.spreadsheetId = null;
+    } else if (spreadsheetIdFromUrl(options.sheetUrl)) {
+      next.sheetUrl = String(options.sheetUrl).trim();
+      next.spreadsheetId = spreadsheetIdFromUrl(options.sheetUrl);
+    } else {
+      errors.push('`sheet:` must be a Google Sheet link (https://docs.google.com/spreadsheets/d/…), or none to use the default.');
     }
   }
   // The date the VRS standings are read at ("VRS team as of …").
@@ -129,8 +175,8 @@ export function planRegistrationSettings(existing = {}, options = {}, { now = Da
       else next.opensAt = new Date(ms).toISOString();
     }
   }
-  if (next.opensAt && next.closesOn && opensMs(next) > now && easternDateKey(new Date(opensMs(next))) > next.closesOn) {
-    errors.push(`Registration would open (${formatEastern(next.opensAt)}) after it closes (end of ${formatLongDate(next.closesOn)}). Change \`opens:\` or \`closes:\`.`);
+  if (next.opensAt && opensMs(next) > now && opensMs(next) >= closesMs(next)) {
+    errors.push(`Registration would open (${formatEastern(next.opensAt)}) after it closes (${closesText(next)}). Change \`opens:\` or \`closes:\`.`);
   }
   if (options.cap != null) {
     if (!/^\d+$/.test(String(options.cap).trim())) errors.push(`The team cap must be a number (0 or blank = no cap), not "${options.cap}".`);
@@ -147,7 +193,9 @@ export function settingsLines(settings = {}, now = Date.now()) {
     `**Entry fee:** ${settings.fee || 'not shown'}`,
     `**Payment link:** ${settings.paymentLink || '⚠️ not set (needed to accept teams)'}`,
     `**Opens:** ${now < opensMs(settings) ? `${discordTime(opensMs(settings))}; the Register button is off until then` : 'right away'}`,
-    `**Closes:** ${settings.closesOn ? `end of ${formatLongDate(settings.closesOn)} (ET)` : 'no end date'}`,
+    `**Closes:** ${settings.closesAt || settings.closesOn ? closesText(settings) : 'no end date'}`,
+    `**Season starts:** ${settings.seasonStartsAt ? `${discordTime(Date.parse(settings.seasonStartsAt))}; roster changes then use this season's Roster Tracking tab` : 'not set (roster changes stay on the current tab)'}`,
+    `**Registration sheet:** ${settings.sheetUrl || 'the default one (REGISTRATION_SPREADSHEET_ID)'}`,
     `**Cap:** ${settings.cap ? `${settings.cap} teams` : 'none'}`,
     `**Review channel:** ${settings.reviewChannelId ? `<#${settings.reviewChannelId}>` : 'not set'}`,
     `**Rules:** ${settings.rulesUrl || 'not linked'}`,
@@ -185,7 +233,9 @@ export function setupFormValues(settings = {}, now = Date.now()) {
     paymentLink: settings.paymentLink || '',
     cap: settings.cap ? String(settings.cap) : '',
     opens: now < opensMs(settings) ? easternInput(opensMs(settings)) : '',
-    closes: settings.closesOn && settings.closesOn >= easternDateKey(new Date(now)) ? slashDate(settings.closesOn) : '',
+    closes: closesMs(settings) > now ? easternInput(closesMs(settings)) : '',
+    seasonStarts: Date.parse(settings.seasonStartsAt || '') > now ? easternInput(Date.parse(settings.seasonStartsAt)) : '',
+    sheetUrl: settings.sheetUrl || '',
     rulesUrl: settings.rulesUrl || '',
     vrsUrl: settings.vrsUrl || '',
     vrsDate: settings.vrsDate ? slashDate(settings.vrsDate) : '',
@@ -207,7 +257,7 @@ export function setupOptionsFromForm(before = {}, typed = {}) {
 
 const SETTING_NAMES = {
   season: 'season', fee: 'fee', paymentLink: 'payment link', cap: 'cap', opensAt: 'opening time',
-  closesOn: 'close date', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link', vrsDate: 'VRS date', teamListUrl: 'public team list'
+  closesOn: 'close date', closesAt: 'closing time', seasonStartsAt: 'season start', sheetUrl: 'registration sheet', reviewChannelId: 'review channel', rulesUrl: 'rules link', vrsUrl: 'VRS link', vrsDate: 'VRS date', teamListUrl: 'public team list'
 };
 
 // "VRS team (as of Jan 5, 2027)": the team form's VRS question, with the date set during setup.
@@ -785,7 +835,7 @@ export function panelCard(settings = {}, counts = {}, now = Date.now(), registra
   const description = [
     intro,
     state.upcoming ? `\n🗓️ Registration opens **${discordTime(opensMs(settings))}**.` : null,
-    showForm && settings.closesOn ? `${state.upcoming ? '' : '\n'}Registration closes at the end of **${formatLongDate(settings.closesOn)}** (ET).` : null,
+    showForm && (settings.closesAt || settings.closesOn) ? `${state.upcoming ? '' : '\n'}Registration closes **${closesText(settings)}**.` : null,
     settings.rulesUrl ? `**Rules:** ${settings.rulesUrl}` : null,
     showForm ? null : `\n🔒 ${state.reason}`
   ].filter((line) => line !== null).join('\n');

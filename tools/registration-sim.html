@@ -126,9 +126,9 @@
 
   <details class="guide" id="staffCommand">
   <summary>Staff only: /cf registration</summary>
-  <p class="note">Captains never use a command. Staff run this once a season to post the registration message (done for you above), and later to change it, close sign-ups or list them. Click as Morgan to use it. Left on <b>setup</b>, it pops up one form to fill in, then a panel to pick the channels and Post.</p>
+  <p class="note">Captains never use a command. Staff run this once a season to post the registration message (done for you above), and later to change it, close sign-ups or list them. Click as Morgan to use it. Left on <b>setup</b> (what staff normally do), it's <code>/cf registration</code> with nothing typed: a 3-step setup with buttons (1. Season &amp; dates, 2. Payment &amp; links, 3. Sheets &amp; channels), then Post. <b>open</b> is the shortcut that types every option in one line instead.</p>
   <div class="pair">
-    <div><label>action</label><select id="cfAction"><option value="setup">setup (no action)</option><option value="open">open</option><option value="close">close</option><option value="status">status</option></select></div>
+    <div><label>action</label><select id="cfAction"><option value="setup">setup: 3 steps with buttons</option><option value="open">open: type it all in one line</option><option value="close">close</option><option value="status">status</option></select></div>
     <div><label>run it in</label><select id="cfChannel"></select></div>
   </div>
   <div id="openFields">
@@ -137,14 +137,16 @@
     <label>payment_link</label><input type="text" id="o_payment_link">
     <div class="pair">
       <div><label>opens</label><input type="text" id="o_opens" placeholder="e.g. 1/5 7pm"></div>
-      <div><label>closes</label><input type="text" id="o_closes"></div>
+      <div><label>closes</label><input type="text" id="o_closes" placeholder="e.g. 1/15 11:59pm"></div>
     </div>
+    <label>season_starts</label><input type="text" id="o_season_starts" placeholder="e.g. 1/20 (roster changes switch tabs then)">
     <label>cap</label><input type="number" id="o_cap" min="0">
     <label>review_channel</label><select id="o_review_channel"></select>
     <label>rules</label><input type="text" id="o_rules">
     <label>vrs_standings</label><input type="text" id="o_vrs_standings">
     <label>vrs_date</label><input type="text" id="o_vrs_date" placeholder="e.g. 1/5">
     <label>team_list</label><input type="text" id="o_team_list" placeholder="public team list sheet link">
+    <label>sheet</label><input type="text" id="o_sheet" placeholder="registration sheet link (blank = 2027 RnR)">
     <p class="note" style="margin-top:6px">Empty boxes are left out, like options you don't add in Discord. Type <code>none</code> to clear one.</p>
   </div>
   <button class="primary" id="cfRun" style="width:100%;margin-top:6px">Run /cf registration</button>
@@ -379,7 +381,7 @@ function setUp() {
 // The same answers the simulator used to set up the season.
 function fillCommand() {
   var d = state.seasonDefaults;
-  ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list'].forEach(function (name) { $('o_' + name).value = d[name] == null ? '' : d[name]; });
+  ['season', 'fee', 'payment_link', 'opens', 'closes', 'season_starts', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list', 'sheet'].forEach(function (name) { $('o_' + name).value = d[name] == null ? '' : d[name]; });
 }
 
 function syncForm() {
@@ -459,6 +461,10 @@ function renderModal() {
       html += (c.options || []).map(function (o) { return '<label class="box"><input type="checkbox" name="' + esc(id) + '" value="' + esc(o.value) + '"><span>' + esc(o.label) + (o.description ? '<small>' + esc(o.description) + '</small>' : '') + '</span></label>'; }).join('');
     } else if (c.type === 3) {
       html += '<select id="' + esc(id) + '"><option value=""></option>' + (c.options || []).map(function (o) { return '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>'; }).join('') + '</select>';
+    } else if (c.type === 8) {
+      var chosen = (c.default_values || []).map(function (v) { return v.id; });
+      html += '<select id="' + esc(id) + '"><option value="">' + (required ? 'Pick a channel…' : '(none)') + '</option>'
+        + state.channels.map(function (ch) { return '<option value="' + esc(ch.id) + '"' + (chosen.indexOf(ch.id) >= 0 ? ' selected' : '') + '># ' + esc(ch.name) + '</option>'; }).join('') + '</select>';
     } else {
       html += '<div class="qe">The simulator can\'t show this kind of question (type ' + c.type + ').</div>';
     }
@@ -504,6 +510,16 @@ function fillSample(json) {
     document.querySelectorAll('input[name="f_agree"]').forEach(function (box) { box.checked = true; });
   } else if (/^reg_declined:/.test(id)) {
     set('reason', 'Two of the players are already on another team this season.');
+  } else if (id === 'reg_setm_main') {
+    // The setup's three steps: dates from today (the simulator's clock).
+    var day = function (days) { var d = new Date(Date.now() + days * 86400000); return (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear(); };
+    set('season', 'Crossfire Season 8'); set('opens', ''); set('closes', day(14) + ' 11:59 PM'); set('seasonStarts', day(21) + ' 7:00 PM'); set('cap', '32');
+  } else if (id === 'reg_setm_more') {
+    set('fee', '$200 per team + $8 PayPal fee'); set('paymentLink', 'https://www.paypal.com/ncp/payment/SIMULATED');
+    set('rulesUrl', location.origin + '/rules'); set('vrsUrl', 'https://github.com/ValveSoftware/counter-strike_regional_standings');
+  } else if (id === 'reg_setm_sheets') {
+    // The registration sheet stays blank: the simulator has one pretend 2027 RnR, the default.
+    set('sheetUrl', ''); set('teamListUrl', state.publicSheetUrl || '');
   }
 }
 
@@ -520,7 +536,7 @@ function submitModal(json, token) {
       values[id] = $('f_' + id).value;
       if (required && !values[id].trim()) err = 'This field is required.';
       else if (values[id] && c.min_length && values[id].length < c.min_length) err = 'At least ' + c.min_length + ' characters.';
-    } else if (c.type === 5 || c.type === 3) {
+    } else if (c.type === 5 || c.type === 3 || c.type === 8) {
       values[id] = $('f_' + id).value ? [$('f_' + id).value] : [];
       if (required && !values[id].length) err = 'This field is required.';
     } else if (c.type === 19) {
@@ -679,7 +695,7 @@ $('cfRun').onclick = function () {
   // Setup is /cf registration with nothing after it.
   var options = action === 'setup' ? {} : { action: action };
   if (action === 'open') {
-    ['season', 'fee', 'payment_link', 'opens', 'closes', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list'].forEach(function (name) {
+    ['season', 'fee', 'payment_link', 'opens', 'closes', 'season_starts', 'cap', 'review_channel', 'rules', 'vrs_standings', 'vrs_date', 'team_list', 'sheet'].forEach(function (name) {
       var value = $('o_' + name).value.trim();
       if (value) options[name] = value;
     });

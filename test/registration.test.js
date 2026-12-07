@@ -13,6 +13,7 @@ import {
   logoProblem,
   panelCard,
   parseBirthDate,
+  parseClosesAt,
   parseOpensAt,
   planRegistrationSettings,
   playerConflicts,
@@ -73,9 +74,9 @@ test('registration settings: first open needs a season and a review channel; lat
   const opened = planRegistrationSettings({}, { season: '  Crossfire   Season 8 ', reviewChannelId: '123456789012345678', fee: '$200 per team + $8 PayPal fee', paymentLink: 'https://paypal.me/crossfire', closes: '1/15', cap: 48 }, { now: NOW });
   assert.equal(opened.ok, true);
   assert.deepEqual(
-    [opened.settings.season, opened.settings.closesOn, opened.settings.cap, opened.settings.paymentLink],
-    ['Crossfire Season 8', '2027-01-15', 48, 'https://paypal.me/crossfire'],
-    'a January close date in December is next year'
+    [opened.settings.season, opened.settings.closesAt, opened.settings.cap, opened.settings.paymentLink],
+    ['Crossfire Season 8', '2027-01-16T04:59:00.000Z', 48, 'https://paypal.me/crossfire'],
+    'a January close date in December is next year, and a date alone closes at 11:59 PM Eastern'
   );
   const later = planRegistrationSettings(opened.settings, { paymentLink: 'none', cap: 0 }, { now: NOW });
   assert.deepEqual([later.settings.paymentLink, later.settings.cap, later.settings.fee, later.newSeason], ['', null, '$200 per team + $8 PayPal fee', false]);
@@ -115,16 +116,47 @@ test('registration settings: opens: sets when sign-ups start; now clears it; it 
   assert.equal(planRegistrationSettings(set.settings, { opens: 'none' }, { now: NOW }).settings.opensAt, null);
   assert.match(planRegistrationSettings(base, { opens: '12/5 9am' }, { now: NOW }).errors[0], /`opens:` Dec 5, 2026, 9:00 AM ET has already passed/);
   assert.match(planRegistrationSettings(base, { opens: 'whenever' }, { now: NOW }).errors[0], /Couldn't read `opens:` "whenever"/);
-  assert.match(planRegistrationSettings(base, { opens: '1/20 7pm' }, { now: NOW }).errors[0], /would open \(Jan 20, 2027, 7:00 PM ET\) after it closes \(end of January 15, 2027\)/);
+  assert.match(planRegistrationSettings(base, { opens: '1/20 7pm' }, { now: NOW }).errors[0], /would open \(Jan 20, 2027, 7:00 PM ET\) after it closes \(end of January 15, 2027 ET\)/, 'an older close date (a day) still counts');
   assert.match(planRegistrationSettings(set.settings, { closes: '12/6' }, { now: NOW }).errors[0], /after it closes/, 'moving the close date before the opening is caught too');
   // Last season's opening time, long past, doesn't get in the way.
   assert.equal(planRegistrationSettings({ ...base, opensAt: '2025-01-01T00:00:00.000Z' }, { closes: '12/20' }, { now: NOW }).ok, true);
 });
 
+test('registration settings: a closing time, the season start, and the registration sheet', () => {
+  const base = { season: 'Crossfire Season 8', reviewChannelId: '1' };
+  // A date and time closes then; a date alone at 11:59 PM that day (Eastern).
+  assert.equal(new Date(parseClosesAt('1/15 6pm', NOW)).toISOString(), '2027-01-15T23:00:00.000Z');
+  assert.equal(new Date(parseClosesAt('1/15', NOW)).toISOString(), '2027-01-16T04:59:00.000Z');
+  assert.equal(parseClosesAt('whenever', NOW), null);
+  const timed = planRegistrationSettings(base, { closes: '1/15 6pm' }, { now: NOW }).settings;
+  assert.equal(timed.closesAt, '2027-01-15T23:00:00.000Z');
+  assert.ok(settingsLines(timed, NOW).includes('**Closes:** Jan 15, 2027, 6:00 PM ET'));
+  assert.equal(registrationState({ ...timed, open: true }, Date.parse('2027-01-15T22:59:00Z')).open, true, 'open until the minute');
+  assert.equal(registrationState({ ...timed, open: true }, Date.parse('2027-01-15T23:01:00Z')).reason, 'Crossfire Season 8 registration closed Jan 15, 2027, 6:00 PM ET.');
+  assert.match(panelCard({ ...timed, open: true }, {}, NOW).description, /Registration closes \*\*Jan 15, 2027, 6:00 PM ET\*\*\./);
+  assert.match(planRegistrationSettings(base, { closes: '12/5 9am' }, { now: NOW }).errors[0], /`closes:` Dec 5, 2026, 9:00 AM ET is in the past/);
+  assert.equal(planRegistrationSettings(timed, { closes: 'none' }, { now: NOW }).settings.closesAt, null);
+  // The season start: when roster changes move to the season's Roster Tracking tab.
+  const starts = planRegistrationSettings(base, { seasonStarts: '1/20 7pm' }, { now: NOW });
+  assert.deepEqual([starts.ok, starts.settings.seasonStartsAt], [true, '2027-01-21T00:00:00.000Z']);
+  assert.match(settingsLines(starts.settings, NOW).find((line) => line.startsWith('**Season starts:**')), /<t:1800489600:F>.*roster changes then use this season's Roster Tracking tab/);
+  assert.equal(setupFormValues(starts.settings, NOW).seasonStarts, '1/20/2027 7:00 PM');
+  assert.match(planRegistrationSettings(base, { seasonStarts: 'soon' }, { now: NOW }).errors[0], /Couldn't read `season_starts:` "soon"/);
+  assert.match(planRegistrationSettings(base, { seasonStarts: '12/1' }, { now: NOW }).errors[0], /`season_starts:` .* has already passed/);
+  assert.equal(planRegistrationSettings(starts.settings, { seasonStarts: 'none' }, { now: NOW }).settings.seasonStartsAt, null);
+  // The registration sheet: a Google Sheet link, or the default.
+  const link = 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0';
+  const sheet = planRegistrationSettings(base, { sheetUrl: link }, { now: NOW }).settings;
+  assert.deepEqual([sheet.sheetUrl, sheet.spreadsheetId], [link, '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789']);
+  assert.match(planRegistrationSettings(base, { sheetUrl: 'https://example.com/sheet' }, { now: NOW }).errors[0], /`sheet:` must be a Google Sheet link/);
+  assert.deepEqual(Object.values(planRegistrationSettings(sheet, { sheetUrl: 'none' }, { now: NOW }).settings).slice(-2), ['', null]);
+  assert.deepEqual(settingsChanges(base, { ...base, ...sheet, seasonStartsAt: 'x', closesAt: 'y' }), ['closing time', 'season start', 'registration sheet']);
+});
+
 test('setup forms: boxes start filled in, and only the boxes changed become options', () => {
   const settings = { season: 'S8', fee: '$200', cap: 32, opensAt: '2026-12-08T00:00:00.000Z', closesOn: '2027-01-15', rulesUrl: 'https://rules.example' };
   const before = setupFormValues(settings, NOW);
-  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '' });
+  assert.deepEqual(before, { season: 'S8', fee: '$200', paymentLink: '', cap: '32', opens: '12/7/2026 7:00 PM', closes: '1/15/2027 11:59 PM', seasonStarts: '', sheetUrl: '', rulesUrl: 'https://rules.example', vrsUrl: '', vrsDate: '', teamListUrl: '' });
   assert.equal(parseOpensAt(before.opens, NOW), Date.parse(settings.opensAt), 'the shown time reads back the same');
   const past = setupFormValues(settings, Date.parse('2027-02-01T00:00:00Z'));
   assert.deepEqual([past.opens, past.closes], ['', ''], 'times already passed start empty');
@@ -155,7 +187,7 @@ test('registration before its opening time: the panel is up with a countdown, th
   const panel = panelCard(settings, {}, NOW);
   assert.deepEqual([panel.open, panel.upcoming, panel.buttonLabel, panel.color], [false, true, 'Opens Dec 7, 2026, 7:00 PM ET', 0xf1c40f]);
   assert.ok(panel.description.startsWith('Captains: the button below turns on when registration opens.'));
-  assert.ok(panel.description.includes(`🗓️ Registration opens **<t:${unix}:F> (<t:${unix}:R>)**.\nRegistration closes at the end of **January 15, 2027** (ET).`));
+  assert.ok(panel.description.includes(`🗓️ Registration opens **<t:${unix}:F> (<t:${unix}:R>)**.\nRegistration closes **end of January 15, 2027 ET**.`));
   assert.doesNotMatch(panel.description, /🔒/);
   assert.deepEqual(panel.fields.map((field) => field.name).slice(0, 4), ['Team', 'Starting 5', 'Subs and coach', 'Good to know'], 'teams can see what the form asks for and get ready');
   const after = panelCard(settings, {}, Date.parse(opensAt));
@@ -382,7 +414,7 @@ test('cards: buttons follow the status; the panel counts paid teams against the 
   assert.deepEqual([counts.total, counts.paid, counts.waitlist], [2, 1, 1]);
   const panel = panelCard({ season: 'S8', open: true, cap: 48, fee: '$200', closesOn: '2027-01-15' }, counts, NOW);
   assert.equal(panel.footer, 'Teams paid: 1/48');
-  assert.match(panel.description, /closes at the end of \*\*January 15, 2027\*\*/);
+  assert.match(panel.description, /closes \*\*end of January 15, 2027 ET\*\*/);
   assert.ok(panel.description.includes('Entry is **$200**.') && panel.description.includes('Spots are limited to **48 teams**.'));
   assert.equal(panel.fields.length, 5, 'what the form asks for, and the registered teams');
   assert.ok(panel.fields.every((field) => field.name.length <= 256 && field.value.length <= 1024));
