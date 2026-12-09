@@ -40,17 +40,17 @@ test('permissions: lock, hide, invite, kick on top of the category', () => {
   assert.ok(of('bot').allow & P.MoveMembers);
 });
 
-function fakeGuild() {
+function fakeGuild(guildId = 'g1') {
   const channels = new Map();
   const voice = new Map(); // memberId -> channelId
   const sent = [];
   let next = 1;
   const guild = {
-    id: 'g1',
-    roles: { everyone: { id: 'g1' } },
+    id: guildId,
+    roles: { everyone: { id: guildId } },
     channels: {
       create: async (options) => {
-        const id = `room${next++}`;
+        const id = `${guildId}room${next++}`;
         const channel = {
           id,
           name: options.name,
@@ -75,12 +75,13 @@ function fakeGuild() {
       }
     }
   };
-  const join = { id: 'jtc', parentId: 'cat', parent: { permissionOverwrites: { cache: new Map() } }, bitrate: 64000 };
+  const joinId = guildId === 'g1' ? 'jtc' : `jtc-${guildId}`;
+  const join = { id: joinId, parentId: 'cat', parent: { permissionOverwrites: { cache: new Map() } }, bitrate: 64000 };
   const state = (memberId, channelId) => ({
     id: memberId,
     channelId,
     guild,
-    channel: channelId === 'jtc' ? join : channels.get(channelId) || null,
+    channel: channelId === joinId ? join : channels.get(channelId) || null,
     member: { id: memberId, displayName: memberId === 'o' ? 'Owner' : memberId, user: { username: memberId, bot: false } },
     setChannel: async (target) => { voice.set(memberId, target.id || target); },
     disconnect: async () => voice.delete(memberId)
@@ -182,4 +183,39 @@ test('join to create: make, move, settings, claim, delete when empty', async () 
   await rooms.onVoiceStateUpdate(world.state('friend', room.id), world.state('friend', null));
   assert.equal(world.channels.size, 0);
   assert.deepEqual((await store.getVoiceRooms()).rooms, {});
+});
+
+test('join to create: an extra channel in another server works alongside the main one', async () => {
+  const main = fakeGuild();
+  const staff = fakeGuild('staff');
+  const client = {
+    user: { id: 'bot' },
+    channels: { fetch: async (id) => main.channels.get(id) || staff.channels.get(id) || Promise.reject(Object.assign(new Error('Unknown Channel'), { code: 10003 })) },
+    guilds: { fetch: async () => main.guild }
+  };
+  const rooms = createVoiceRooms({ client, config: { joinToCreateEnabled: true, joinToCreateChannelId: 'jtc', joinToCreateExtraChannelIds: ['jtc-staff'], discordGuildId: 'g1' } });
+
+  // The main server's channel still works.
+  main.voice.set('o', 'jtc');
+  await rooms.onVoiceStateUpdate(main.state('o', null), main.state('o', 'jtc'));
+  assert.equal(main.channels.size, 1);
+
+  // The same person in the staff server gets a channel there (not sent back to the main one).
+  staff.voice.set('o', 'jtc-staff');
+  await rooms.onVoiceStateUpdate(staff.state('o', null), staff.state('o', 'jtc-staff'));
+  assert.equal(staff.channels.size, 1);
+  const [staffRoom] = staff.channels.values();
+  assert.equal(staff.voice.get('o'), staffRoom.id);
+  assert.equal((await store.getVoiceRooms()).rooms[staffRoom.id].guildId, 'staff');
+  assert.equal(main.channels.size, 1);
+
+  // Some other voice channel does nothing.
+  await rooms.onVoiceStateUpdate(staff.state('x', null), staff.state('x', 'lobby'));
+  assert.equal(staff.channels.size, 1);
+
+  // Leaving the staff one deletes only it.
+  staff.voice.delete('o');
+  await rooms.onVoiceStateUpdate(staff.state('o', staffRoom.id), staff.state('o', null));
+  assert.equal(staff.channels.size, 0);
+  assert.equal(main.channels.size, 1);
 });

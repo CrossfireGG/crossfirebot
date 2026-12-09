@@ -249,9 +249,12 @@ export function getConfig() {
     ],
     // Join To Create voice: joining the channel makes a personal voice channel next to it and
     // moves you in; it's deleted when empty. With no JOIN_TO_CREATE_CHANNEL_ID the bot makes the
-    // category and channel itself (once) and remembers them.
+    // category and channel itself (once) and remembers them. JOIN_TO_CREATE_EXTRA_CHANNEL_IDS
+    // are more Join To Create channels on top of that one, in any server the bot is in (e.g. the
+    // staff Discord).
     joinToCreateEnabled: !/^(false|0|off|no)$/i.test(process.env.JOIN_TO_CREATE_ENABLED || ''),
     joinToCreateChannelId: process.env.JOIN_TO_CREATE_CHANNEL_ID || '',
+    joinToCreateExtraChannelIds: parseSnowflakeList(process.env.JOIN_TO_CREATE_EXTRA_CHANNEL_IDS ?? '1580039360970227763'),
     joinToCreateCategoryName: process.env.JOIN_TO_CREATE_CATEGORY_NAME || '🔊 Voice',
     joinToCreateChannelName: process.env.JOIN_TO_CREATE_CHANNEL_NAME || '➕ Join To Create',
     // Support tickets: each ticket's transcript goes to Support Receipts when it closes. Ticket

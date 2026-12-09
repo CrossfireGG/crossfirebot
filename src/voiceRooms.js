@@ -5,7 +5,8 @@
 //
 // The first time the bot starts with this on and no JOIN_TO_CREATE_CHANNEL_ID, it makes a
 // "🔊 Voice" category with the ➕ Join To Create channel in it (once; if staff delete them later
-// they are not made again).
+// they are not made again). JOIN_TO_CREATE_EXTRA_CHANNEL_IDS adds more Join To Create channels,
+// in any server the bot is in.
 
 import {
   ActionRowBuilder,
@@ -89,11 +90,11 @@ export function createVoiceRooms({ client, config, isAdminStaff = () => false })
     return client.guilds.fetch(config.discordGuildId).catch(() => null);
   }
 
-  // The ➕ Join To Create channel id (made once if it doesn't exist yet).
-  async function joinChannelId() {
-    if (config.joinToCreateChannelId) return config.joinToCreateChannelId;
-    const { setup } = await getVoiceRooms();
-    return setup?.channelId || null;
+  // Every ➕ Join To Create channel id: the main one (made once if it doesn't exist yet) plus
+  // JOIN_TO_CREATE_EXTRA_CHANNEL_IDS, which can be in other servers (e.g. the staff Discord).
+  async function joinChannelIds() {
+    const main = config.joinToCreateChannelId || (await getVoiceRooms()).setup?.channelId || null;
+    return [...new Set([main, ...(config.joinToCreateExtraChannelIds || [])].filter(Boolean))];
   }
 
   async function ensureSetup() {
@@ -116,8 +117,8 @@ export function createVoiceRooms({ client, config, isAdminStaff = () => false })
       return;
     }
     await ensureSetup().catch((error) => console.error('[Voice] setup failed:', error.message));
-    const channelId = await joinChannelId();
-    console.log(`Join To Create voice: ${channelId ? `<#${channelId}>` : 'no channel'}`);
+    const channelIds = await joinChannelIds();
+    console.log(`Join To Create voice: ${channelIds.length ? channelIds.map((id) => `<#${id}>`).join(', ') : 'no channel'}`);
     await sweep().catch((error) => console.error('[Voice] sweep failed:', error.message));
     const timer = setInterval(() => sweep().catch((error) => console.error('[Voice] sweep failed:', error.message)), SWEEP_MS);
     timer.unref?.();
@@ -163,8 +164,8 @@ export function createVoiceRooms({ client, config, isAdminStaff = () => false })
       if (channel && (channel.members?.size || 0) === 0) await removeRoom(channel, rooms[oldState.channelId]);
     }
 
-    const joinId = await joinChannelId();
-    if (movedElsewhere || !joinId || newState.channelId !== joinId || oldState.channelId === joinId) return;
+    if (movedElsewhere || !newState.channelId || oldState.channelId === newState.channelId) return;
+    if (!(await joinChannelIds()).includes(newState.channelId)) return;
     await createRoomFor(newState, rooms || {});
   }
 
@@ -172,8 +173,9 @@ export function createVoiceRooms({ client, config, isAdminStaff = () => false })
     const member = state.member;
     if (!member || member.user?.bot || creating.has(member.id)) return;
 
-    // Already owns a room: go back to it instead of making another.
-    const owned = Object.values(rooms).find((room) => room.ownerId === member.id);
+    // Already owns a room in this server: go back to it instead of making another. (Discord can't
+    // move someone to a channel in a different server.)
+    const owned = Object.values(rooms).find((room) => room.ownerId === member.id && (!room.guildId || room.guildId === state.guild.id));
     if (owned) {
       const existing = await client.channels.fetch(owned.channelId).catch(() => null);
       if (existing) {
@@ -182,14 +184,14 @@ export function createVoiceRooms({ client, config, isAdminStaff = () => false })
       }
       await deleteVoiceRoom(owned.channelId);
     }
-    if (Date.now() - (lastCreated.get(member.id) || 0) < CREATE_COOLDOWN_MS) {
+    if (Date.now() - (lastCreated.get(`${state.guild.id}:${member.id}`) || 0) < CREATE_COOLDOWN_MS) {
       await state.disconnect('Join To Create: slow down').catch(() => null);
       return;
     }
 
     creating.add(member.id);
     try {
-      lastCreated.set(member.id, Date.now());
+      lastCreated.set(`${state.guild.id}:${member.id}`, Date.now());
       const join = state.channel;
       const room = { ownerId: member.id, locked: false, hidden: false, allowed: [], blocked: [], createdAt: new Date().toISOString() };
       const base = join?.parent
