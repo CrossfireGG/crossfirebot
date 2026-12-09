@@ -28,7 +28,12 @@ test('names and limits', () => {
 test('permissions: lock, hide, invite, kick on top of the category', () => {
   const base = [{ id: 'muted', type: OverwriteType.Role, allow: 0n, deny: P.Speak }];
   const open = roomOverwrites({ everyoneId: 'g', botId: 'bot', base, room: { ownerId: 'o' } });
-  assert.equal(open.find((entry) => entry.id === 'g'), undefined, 'open room: no @everyone change');
+  const everyone = open.find((entry) => entry.id === 'g');
+  assert.equal(everyone.allow, P.Speak | P.UseVAD, 'open room: everyone who joins can talk');
+  assert.equal(everyone.deny, 0n, 'open room: nothing denied for @everyone');
+  const quiet = roomOverwrites({ everyoneId: 'g', botId: 'bot', base: [{ id: 'g', type: OverwriteType.Role, allow: 0n, deny: P.Speak }], room: { ownerId: 'o' } });
+  assert.ok(quiet.find((entry) => entry.id === 'g').deny & P.Speak, 'a category that denies Speak for @everyone keeps it');
+  assert.equal(quiet.find((entry) => entry.id === 'g').allow & P.Speak, 0n);
   assert.ok(open.find((entry) => entry.id === 'muted').deny & P.Speak, 'category overwrites are kept');
   assert.ok(open.find((entry) => entry.id === 'o').allow & P.Connect);
 

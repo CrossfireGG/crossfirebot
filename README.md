@@ -697,7 +697,7 @@ Joining **➕ Join To Create** makes a new voice channel called "<name>'s channe
 
 The channel is deleted as soon as the last person leaves (and every 2 minutes the bot clears any empty ones, e.g. after a restart). Someone who already owns a channel and joins Join To Create again is sent back to theirs. Rejoining within 10 seconds of making one disconnects them, to stop spam. Arena players in a live game are moved to their team channel instead.
 
-The first time the bot starts with this on, it makes a **🔊 Voice** category with **➕ Join To Create** in it and remembers them. If staff delete them, they aren't made again; set `JOIN_TO_CREATE_CHANNEL_ID` to use a different channel. New channels copy the category's permissions. `JOIN_TO_CREATE_ENABLED=false` turns it off.
+The first time the bot starts with this on, it makes a **🔊 Voice** category with **➕ Join To Create** in it and remembers them. If staff delete them, they aren't made again; set `JOIN_TO_CREATE_CHANNEL_ID` to use a different channel. New channels copy the category's permissions, and anyone who can join one can talk in it (Speak and Use Voice Activity are allowed for `@everyone`, unless the category denies them for `@everyone`; a muted role's own deny still applies). `JOIN_TO_CREATE_ENABLED=false` turns it off.
 
 To have it in another server too (e.g. the staff Discord), make a voice channel there, in the category where the personal channels should appear, and put its ID in `JOIN_TO_CREATE_EXTRA_CHANNEL_IDS` (comma-separated for more than one). The bot needs Manage Channels, Manage Roles and Move Members in that category. These work alongside the main channel, and someone can own one channel per server.
 

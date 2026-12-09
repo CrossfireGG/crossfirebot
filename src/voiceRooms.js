@@ -31,6 +31,7 @@ const RENAME_WAIT_MS = 4000;
 const P = PermissionFlagsBits;
 const OWNER_ALLOW = P.ViewChannel | P.Connect | P.Speak | P.Stream | P.UseVAD;
 const GUEST_ALLOW = P.ViewChannel | P.Connect;
+const GUEST_TALK = P.Speak | P.UseVAD;
 const BLOCKED_DENY = P.ViewChannel | P.Connect;
 const BOT_ALLOW = P.ViewChannel | P.Connect | P.MoveMembers | P.ManageChannels | P.SendMessages | P.EmbedLinks;
 
@@ -65,7 +66,11 @@ export function roomOverwrites({ everyoneId, botId, base = [], room }) {
     byId.set(id, entry);
   };
   const everyoneDeny = (room.locked ? P.Connect : 0n) | (room.hidden ? P.ViewChannel : 0n);
-  if (everyoneDeny || byId.has(everyoneId)) set(everyoneId, OverwriteType.Role, 0n, everyoneDeny);
+  // Anyone who can get into a room can talk in it, even where their roles don't give Speak
+  // server-wide (e.g. non-staff in the staff Discord). A category that denies it for @everyone
+  // on purpose keeps that, and a role's own deny (a muted role) still wins over this.
+  const everyoneAllow = GUEST_TALK & ~(byId.get(everyoneId)?.deny ?? 0n);
+  set(everyoneId, OverwriteType.Role, everyoneAllow, everyoneDeny);
   for (const id of room.blocked || []) set(id, OverwriteType.Member, 0n, BLOCKED_DENY);
   for (const id of room.allowed || []) set(id, OverwriteType.Member, GUEST_ALLOW, 0n);
   if (room.ownerId) set(room.ownerId, OverwriteType.Member, OWNER_ALLOW, 0n);
