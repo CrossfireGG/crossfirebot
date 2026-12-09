@@ -43,6 +43,22 @@ export function withAdminCardTag(content, tag) {
   return (rest ? `${tag}\n${rest}` : tag).slice(0, 2000);
 }
 
+// FYI cards (state 'info': schedule checks, caster withdrawals, applications, post-cast forms) have
+// nothing to click, so the bot deletes its own after FYI_CARD_LIFETIME_MS (index.js sweeps hourly).
+export const FYI_CARD_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const FYI_TAGS = new Set(Object.keys(ADMIN_CARD_TYPES).map((kind) => adminCardTag(kind, { state: 'info' })));
+
+export function isFyiCard(content) {
+  return FYI_TAGS.has(String(content || '').split('\n')[0].trim());
+}
+
+// The messages to delete: the bot's own FYI cards at least lifetimeMs old. Anything else is kept.
+export function expiredFyiCards(messages, { botId, now = Date.now(), lifetimeMs = FYI_CARD_LIFETIME_MS } = {}) {
+  return [...messages].filter((message) => message?.author?.id === botId
+    && isFyiCard(message.content)
+    && now - Number(message.createdTimestamp || now) >= lifetimeMs);
+}
+
 // The content without its ping line (a line of only role or user mentions): once a card is claimed
 // the ping has done its job, so the edited card drops it.
 export function withoutPingLine(content) {

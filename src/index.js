@@ -241,7 +241,7 @@ import { normalizeScheduleText, parseScheduleClock } from './scheduleInput.js';
 import { buildMatchResult } from './matchResult.js';
 import { createFireCrownThrottle, isFireCrownMention } from './fireCrown.js';
 import { buildApplicationCard, parseApplication } from './casterApplications.js';
-import { adminCardTag, callAdminCardText, rosterCardText, scheduleCardText, streamCardText, withAdminCardTag, withoutPingLine } from './adminInbox.js';
+import { adminCardTag, callAdminCardText, expiredFyiCards, rosterCardText, scheduleCardText, streamCardText, withAdminCardTag, withoutPingLine } from './adminInbox.js';
 import {
   buildRosterChangePost,
   faceitNicknameFromUrl,
@@ -347,6 +347,9 @@ const sclMessageUpdateQueues = new Map();
 let webhookServer = null;
 let operationsTimer = null;
 let prepTimer = null;
+let fyiSweepTimer = null;
+const FYI_SWEEP_MS = 60 * 60 * 1000;
+const FYI_SWEEP_PAGES = 5;
 let matchStatusRefreshPromise = null;
 let lastMatchStatusRefreshAt = 0;
 const fireCrownMayPost = createFireCrownThrottle(config.fireCrownCooldownSeconds * 1000);
@@ -607,6 +610,14 @@ client.once(Events.ClientReady, async () => {
       runOperationsTick().catch((error) => console.error('Operations tick failed:', error));
     }, 60_000);
     operationsTimer.unref?.();
+  }
+  // FYI cards in the admin inbox are deleted 24 hours after they were posted.
+  sweepFyiCards().catch((error) => console.error('FYI card sweep failed:', error));
+  if (!fyiSweepTimer) {
+    fyiSweepTimer = setInterval(() => {
+      sweepFyiCards().catch((error) => console.error('FYI card sweep failed:', error));
+    }, FYI_SWEEP_MS);
+    fyiSweepTimer.unref?.();
   }
   // Prep packs get their own faster timer so a FACEIT veto's maps show up within 30 seconds.
   if (!prepTimer) {
@@ -11560,6 +11571,29 @@ async function checkApprovedSchedules(sync, now) {
 
 function matchLabel(stored, schedule) {
   return stored?.match ? `${stored.match.teamA} vs ${stored.match.teamB}` : schedule.matchId;
+}
+
+// Deletes the bot's own FYI cards that are 24 hours old or more, in every channel FYI cards go to
+// (all the admin inbox when ADMIN_CHANNEL_ID is set). Looks back FYI_SWEEP_PAGES x 100 messages.
+async function sweepFyiCards(now = Date.now()) {
+  const channelIds = [...new Set([config.adminScheduleChannelId, config.streamRequestChannelId, config.casterApplicationChannelId, config.mainStreamFormChannelId].filter(Boolean))];
+  let deleted = 0;
+  for (const channelId of channelIds) {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel?.messages) continue;
+    let before;
+    for (let page = 0; page < FYI_SWEEP_PAGES; page += 1) {
+      const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
+      if (!batch?.size) break;
+      for (const message of expiredFyiCards(batch.values(), { botId: client.user.id, now })) {
+        if (await message.delete().then(() => true).catch(() => false)) deleted += 1;
+      }
+      if (batch.size < 100) break;
+      before = batch.last().id;
+    }
+  }
+  if (deleted) console.log(`[Admin inbox] deleted ${deleted} FYI card(s) older than 24 hours`);
+  return deleted;
 }
 
 async function sendScheduleStaffAlert(stored, content) {
