@@ -67,7 +67,29 @@ For text commands like `!schedule`, `!propose`, `!reschedule`, `!accept`, `!decl
 
 For nickname updates, the bot needs **Manage Nicknames**, and its role must be above the players it is renaming.
 
-For admin schedule alerts, set:
+### Admin inbox (`ADMIN_CHANNEL_ID`)
+
+Every admin alert goes to one channel in CROSSFIRE INTERNAL when `ADMIN_CHANNEL_ID` is set: support ticket alerts, `!admin` / `!calladmin`, roster changes, schedule approvals and schedule checks, veto staff alerts, community stream requests (and their website or DM problems), streaming applications and main stream post-cast forms. While it is set, the separate channel settings are ignored: `TICKET_ALERT_CHANNEL_ID`, `CALL_ADMIN_CHANNEL_ID`, `ROSTER_CHANGE_CHANNEL_ID`, `ADMIN_SCHEDULE_CHANNEL_ID`, `VETO_STAFF_CHANNEL_ID`, `STREAM_REQUEST_CHANNEL_ID`, `CASTER_APPLICATION_CHANNEL_ID` and `MAINSTREAM_FORM_CHANNEL_ID`. Arena tickets (`ARENA_TICKET_ALERT_CHANNEL_ID`), #request-ip (`REQUEST_IP_CHANNEL_ID`) and crew alerts keep their own channels. Leave it empty to use the separate channels.
+
+```env
+ADMIN_CHANNEL_ID=the #admin-inbox channel ID
+ADMIN_ALERT_ROLE_IDS=1474118305169019163
+```
+
+Every alert starts with one line saying what it is and whether it still needs someone, edited as it is handled (an edit never pings):
+
+- `🎫 **Ticket** · needs an admin`, then `claimed by @X`, then `✅ … closed by @X`
+- `🚨 **Call admin** · needs an admin`, then `✅ … claimed by @X` (the card turns green and gets a Claimed by field)
+- `🔁 **Roster change** · needs an admin`, then `✅ … done on FACEIT by @X` (or `undone by @X`)
+- `📅 **Schedule** · needs an admin`, then `✅ … approved by @X` / `denied by @X`. The card's title and colour change and the Approve / Deny buttons go. If the Google Sheet sync failed, a **Retry sheet sync** button stays.
+- `📺 **Stream request** · needs an admin`, then `✅ … approved by @X` (or denied, canceled, withdrawn by the caster, …)
+- Nothing to do: `📅 **Schedule check** · FYI`, `⏰ **Veto** · turn timed out` / `finished`, `🎙️ **Streaming application** · FYI`, `📝 **Post-cast form** · FYI`
+
+A roster change no longer pings Tournament Operations a second time: the roster ticket's alert already did when it opened. A claimed ticket's roster change still pings the admin handling it.
+
+`node tools/admin-inbox-sim.js` opens a local page (http://localhost:3214) showing these alerts before (five channels) and with `ADMIN_CHANNEL_ID` (one #admin-inbox). It plays a match night of alerts and lets you click the cards as staff. It uses the bot's real inbox line, ticket alert, roster post, application card and stream text, and never touches Discord.
+
+For admin schedule alerts without the admin inbox, set:
 
 ```env
 ADMIN_SCHEDULE_CHANNEL_ID=1541647371405107232

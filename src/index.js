@@ -240,6 +240,7 @@ import { normalizeScheduleText, parseScheduleClock } from './scheduleInput.js';
 import { buildMatchResult } from './matchResult.js';
 import { createFireCrownThrottle, isFireCrownMention } from './fireCrown.js';
 import { buildApplicationCard, parseApplication } from './casterApplications.js';
+import { adminCardTag, withAdminCardTag } from './adminInbox.js';
 import {
   buildRosterChangePost,
   faceitNicknameFromUrl,
@@ -2086,6 +2087,25 @@ async function handleCallAdminReaction(reaction, user) {
     await saveAdminTicket({ ...ticket, status: 'claimed', claimedBy: user.id, claimedAt: new Date().toISOString() });
     await appendAuditLog({ type: 'admin_ticket_claimed', matchId: ticket.matchId, actorId: user.id, ticketId: ticket.id });
   }
+  await markCallAdminAlertClaimed(message, matchChannelId, user.id);
+}
+
+// The calladmin alert once someone has claimed it: the inbox line says who, the card turns green
+// and the button is greyed out.
+async function markCallAdminAlertClaimed(message, matchChannelId, adminId) {
+  const original = message.embeds?.[0];
+  if (original?.fields?.some((field) => field.name === 'Claimed by')) return;
+  const embeds = original
+    ? [EmbedBuilder.from(original)
+      .setColor(EMBED_COLORS.accepted)
+      .addFields({ name: 'Claimed by', value: `<@${adminId}>`, inline: true })]
+    : undefined;
+  await message.edit({
+    content: withAdminCardTag(message.content, adminCardTag('calladmin', { state: 'done', text: 'claimed', by: adminId })),
+    ...(embeds ? { embeds } : {}),
+    components: [callAdminClaimButton(matchChannelId, true)],
+    allowedMentions: { parse: [] }
+  }).catch(() => null);
 }
 
 async function handleCallAdminClaim(interaction) {
@@ -2116,9 +2136,7 @@ async function handleCallAdminClaim(interaction) {
   }
   await appendAuditLog({ type: 'admin_ticket_claimed', matchId: ticket?.matchId, actorId: interaction.user.id, ticketId: ticket?.id });
   await interaction.message.react('✅').catch(() => null);
-  await interaction.message.edit({
-    components: [callAdminClaimButton(matchChannelId, true)]
-  }).catch(() => null);
+  await markCallAdminAlertClaimed(interaction.message, matchChannelId, interaction.user.id);
   await interaction.editReply('Claimed. I posted in the match chat that you are looking into it.');
 }
 
@@ -3765,7 +3783,7 @@ async function handleCallAdmin(message, content) {
 
   if (adminChannel) {
     const alert = await adminChannel.send({
-      content: staffMentions,
+      content: withAdminCardTag(staffMentions, adminCardTag('calladmin')),
       embeds: [alertEmbed],
       allowedMentions,
       components: [callAdminClaimButton(message.channel.id)]
@@ -4336,6 +4354,7 @@ async function sendStreamRequestToStaff(request, suppliedChannel = null) {
   if (!channel?.isTextBased?.()) throw new Error('STREAM_REQUEST_CHANNEL_ID is not configured or accessible');
   const embed = streamRequestEmbed(request);
   const message = await channel.send({
+    content: streamCardTag(request),
     embeds: [embed],
     components: streamReviewComponents(request),
     allowedMentions: { roles: [], users: [], repliedUser: false }
@@ -4775,7 +4794,7 @@ async function postMainStreamForm(requests, { reminder = false } = {}) {
   }
   if (!config.mainStreamFormUserIds.length) console.warn('[Forms] MAINSTREAM_FORM_USER_IDS is empty, so nobody is pinged for the main stream form.');
   const message = await channel.send({
-    content: buildMainStreamFormMessage(requests, { formLink: postCastFormLinkFor, userIds: config.mainStreamFormUserIds, reminder }),
+    content: withAdminCardTag(buildMainStreamFormMessage(requests, { formLink: postCastFormLinkFor, userIds: config.mainStreamFormUserIds, reminder }), adminCardTag('form', { state: 'info' })),
     allowedMentions: { parse: [], users: config.mainStreamFormUserIds }
   }).catch(() => null);
   return Boolean(message);
@@ -5854,7 +5873,7 @@ async function alertStreamStaff(text) {
     return false;
   }
   return channel.send({
-    content: [getStaffMentions(channel.guild), text].filter(Boolean).join('\n'),
+    content: withAdminCardTag([getStaffMentions(channel.guild), text].filter(Boolean).join('\n'), adminCardTag('stream', { state: 'info' })),
     allowedMentions: getAdminAllowedMentions(channel.guild)
   }).then(() => true).catch(() => false);
 }
@@ -5932,7 +5951,10 @@ async function notifyStreamRequester(request, text, { staffFallback = true } = {
   }
   if (!staffFallback) return false;
   const staff = config.streamRequestChannelId ? await client.channels.fetch(config.streamRequestChannelId).catch(() => null) : null;
-  await staff?.send(`Could not DM <@${request.requesterId}> about stream request ${request.id}.`).catch(() => null);
+  await staff?.send({
+    content: withAdminCardTag(`Could not DM <@${request.requesterId}> about stream request ${request.id}.`, adminCardTag('stream', { state: 'info' })),
+    allowedMentions: { parse: [] }
+  }).catch(() => null);
   return false;
 }
 
@@ -5954,9 +5976,23 @@ async function refreshStreamRequestStaffMessage(request) {
   const message = await channel?.messages.fetch(request.staffMessageId).catch(() => null);
   if (!message) return;
   await message.edit({
+    content: streamCardTag(request),
     embeds: [streamRequestEmbed(request)],
-    components: streamReviewComponents(request)
+    components: streamReviewComponents(request),
+    allowedMentions: { parse: [] }
   }).catch(() => null);
+}
+
+// The inbox line on a stream request card: waiting for a decision, or who decided.
+function streamCardTag(request) {
+  const status = request?.status || 'pending';
+  const by = request?.reviewedBy || null;
+  if (status === 'pending') return adminCardTag('stream');
+  if (status === 'publish_failed') return adminCardTag('stream', { text: 'approved, but the website publish failed' });
+  if (status === 'submission_failed') return adminCardTag('stream', { text: 'needs a review' });
+  if (status === 'approving') return adminCardTag('stream', { state: 'claimed', text: 'publishing', by });
+  const text = { withdrawn: 'withdrawn by the caster', canceled: 'canceled', expired: 'expired', revoked: 'approval revoked' }[status] || status;
+  return adminCardTag('stream', { state: 'done', text, by: ['withdrawn', 'expired'].includes(status) ? null : by });
 }
 
 // While a match is on the main stream its community casters get no IP: no prompt, no DM, nothing
@@ -7138,7 +7174,7 @@ async function notifyAdmins(guild, stored, proposal, acceptedBy, faceitLine) {
   if (!targetChannel) return;
 
   await targetChannel.send({
-    content: getStaffMentions(guild),
+    content: withAdminCardTag(getStaffMentions(guild), adminCardTag('schedule')),
     embeds: [adminEmbed],
     allowedMentions,
     components: [adminDecisionButtons(proposal.id, stored.discord.channelId)]
@@ -7462,6 +7498,7 @@ async function handleAdminScheduleDecision(interaction, approved) {
         : 'The Google Sheet was not updated because I could not find the saved match.';
       const sheetNote = sheetWarning ? ` ${sheetWarning}` : ' The Google Sheet row was synced.';
       await interaction.editReply(`This schedule request was already approved.${sheetNote}`);
+      await markScheduleCardDecided(interaction.message, { approved: true, adminId: beforeDecision.approvedBy || interaction.user.id, sheetFailed: Boolean(sheetWarning) });
     } else {
       await interaction.editReply('This schedule request was already denied.');
     }
@@ -7534,7 +7571,8 @@ async function handleAdminScheduleDecision(interaction, approved) {
       ? await logScheduleToSheet({ stored, proposal, approvedBy: interaction.user.id, acceptedBy: proposal?.acceptedBy || null })
       : 'The Google Sheet was not updated because I could not find the saved match.';
     const sheetNote = sheetWarning ? ` ${sheetWarning}` : '';
-    await interaction.editReply(`${replyPrefix}${sheetNote}`);
+    await interaction.editReply(`${replyPrefix}${sheetNote}${sheetWarning ? ' Press **Retry sheet sync** on the card to try again.' : ''}`);
+    await markScheduleCardDecided(interaction.message, { approved: true, adminId: interaction.user.id, sheetFailed: Boolean(sheetWarning) });
     void runOperationsTick().catch((error) => console.error('Post-approval operations update failed:', error));
   } else {
     if (matchChannel && stored && proposal) {
@@ -7550,7 +7588,36 @@ async function handleAdminScheduleDecision(interaction, approved) {
     const missingProposalNote = proposal ? '' : ' I could not find the saved schedule request, so I used the admin message/match channel fallback.';
     const missingChannelNote = matchChannel ? '' : ' I could not find the match channel.';
     await interaction.editReply(`Denied and reacted with an X.${missingProposalNote}${missingChannelNote}`);
+    await markScheduleCardDecided(interaction.message, { approved: false, adminId: interaction.user.id });
   }
+}
+
+// The schedule card once an admin has decided: the inbox line and the card say who approved or
+// denied it, and the buttons go. When the Google Sheet sync failed, a Retry sheet sync button stays
+// (it is the approve button, which re-syncs an approved request).
+async function markScheduleCardDecided(message, { approved, adminId, sheetFailed = false }) {
+  if (!message?.edit) return;
+  const original = message.embeds?.[0];
+  const label = approved ? 'Approved by' : 'Denied by';
+  let embeds;
+  if (original) {
+    const embed = EmbedBuilder.from(original)
+      .setColor(approved ? EMBED_COLORS.accepted : 0x7f8c8d)
+      .setTitle(`${approved ? '✅ Approved' : '❌ Denied'}: ${String(original.title || 'Schedule').replace(/^Action Needed:\s*(?:Approve\s+)?/i, '')}`.slice(0, 256));
+    const fields = (original.fields || []).filter((field) => field.name !== label);
+    embed.setFields(...fields, { name: label, value: `<@${adminId}>`, inline: true });
+    embeds = [embed];
+  }
+  const approveId = message.components?.flatMap((row) => row.components || []).find((button) => String(button.customId || '').startsWith('admin_schedule_approve'))?.customId;
+  const components = approved && sheetFailed && approveId
+    ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(approveId).setLabel('Retry sheet sync').setStyle(ButtonStyle.Secondary))]
+    : [];
+  await message.edit({
+    content: withAdminCardTag(message.content, adminCardTag('schedule', { state: 'done', text: `${approved ? 'approved' : 'denied'}${approved && sheetFailed ? ' (sheet sync failed)' : ''}`, by: adminId })),
+    ...(embeds ? { embeds } : {}),
+    components,
+    allowedMentions: { parse: [] }
+  }).catch(() => null);
 }
 
 function normalizeMatchForDisplay(match) {
@@ -7995,7 +8062,15 @@ function ticketAlertPayload(ticket) {
     if (ticket.channelId && ticket.guildId) buttons.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open ticket').setURL(`https://discord.com/channels/${ticket.guildId}/${ticket.channelId}`));
     components.push(new ActionRowBuilder().addComponents(buttons));
   }
-  return { content: ticketAlertText(ticket, { roleIds: ticketAlertRolesFor(ticket) }), components, allowedMentions: { parse: [] } };
+  return { content: withAdminCardTag(ticketAlertText(ticket, { roleIds: ticketAlertRolesFor(ticket) }), ticketCardTag(ticket)), components, allowedMentions: { parse: [] } };
+}
+
+// The inbox line on a ticket alert: open, claimed, or closed.
+function ticketCardTag(ticket) {
+  if (ticket.status === 'closed') return adminCardTag('ticket', { state: 'done', text: 'closed', by: ticket.closedBy || null });
+  if (ticket.status === 'open' && ticket.claimedBy) return adminCardTag('ticket', { state: 'claimed', by: ticket.claimedBy });
+  if (ticket.status === 'open') return adminCardTag('ticket');
+  return adminCardTag('ticket', { state: 'done', text: ticket.status || 'handled' });
 }
 
 // Arena tickets go to the Arena staff; everything else to Tournament Operations.
@@ -9081,9 +9156,13 @@ async function handleTicketRoster(interaction) {
     const ticketChannel = await client.channels.fetch(ticket.channelId).catch(() => null);
     await ticketChannel?.send?.({ embeds: [embed()] }).catch(() => null);
     const adminChannel = config.rosterChangeChannelId ? await client.channels.fetch(config.rosterChangeChannelId).catch(() => null) : null;
-    // A claimed ticket pings only the admin handling it; otherwise the roster change roles.
-    const handler = (await getTicket(ticketId).catch(() => null))?.claimedBy || ticket.claimedBy || null;
-    const pings = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
+    // A claimed ticket pings only the admin handling it. An unclaimed one pings nobody when the
+    // ticket's alert already pinged Tournament Operations, so they aren't pinged twice for one
+    // request; otherwise (no alert was posted) the roster change roles.
+    const liveTicket = await getTicket(ticketId).catch(() => null);
+    const handler = liveTicket?.claimedBy || ticket.claimedBy || null;
+    const pingRoleIds = handler || (liveTicket || ticket)?.alertMessageId ? [] : config.rosterChangePingRoleIds;
+    const pings = handler ? `<@${handler}>` : pingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
     const snapshot = plan.sheetChange ? written?.snapshot || null : null;
     const record = await createRosterChange({
       ticketId,
@@ -9107,10 +9186,10 @@ async function handleTicketRoster(interaction) {
     });
     const adminPost = adminChannel?.isTextBased?.()
       ? await adminChannel.send({
-        content: pings || undefined,
+        content: withAdminCardTag(pings, handler ? adminCardTag('roster', { state: 'claimed', text: 'ticket claimed', by: handler }) : adminCardTag('roster')),
         embeds: [embed()],
         components: [rosterAdminButtons(record, { teamUrl })],
-        allowedMentions: handler ? { parse: [], users: [handler] } : { parse: [], roles: config.rosterChangePingRoleIds }
+        allowedMentions: handler ? { parse: [], users: [handler] } : { parse: [], roles: pingRoleIds }
       }).catch(() => null)
       : null;
     if (record && adminPost) await saveRosterChange(record.id, { adminMessageId: adminPost.id }).catch(() => null);
@@ -9331,7 +9410,12 @@ async function markRosterDone(record, actorId, note = null) {
     const original = message.embeds?.[0];
     const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
     embed.addFields({ name: 'Done on FACEIT', value: [`<@${actorId}> · <t:${Math.floor(now / 1000)}:f>`, note].filter(Boolean).join('\n').slice(0, 1024) }).setColor(0x2ecc71);
-    await message.edit({ embeds: [embed], components: [rosterAdminButtons(saved || record, { done: true })], allowedMentions: { parse: [] } }).catch(() => null);
+    await message.edit({
+      content: withAdminCardTag(message.content, adminCardTag('roster', { state: 'done', text: 'done on FACEIT', by: actorId })),
+      embeds: [embed],
+      components: [rosterAdminButtons(saved || record, { done: true })],
+      allowedMentions: { parse: [] }
+    }).catch(() => null);
   }
   const told = await tellRosterRequester(record, `✅ Your roster change for **${record.teamName}** is done on FACEIT: ${record.summary}`);
   await appendAuditLog({ type: 'roster_change_done', actorId, rosterChangeId: record.id, toldCaptain: told }).catch(() => null);
@@ -9363,6 +9447,7 @@ async function handleRosterDone(interaction) {
     const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
     embed.addFields({ name: 'Done on FACEIT', value: `<@${interaction.user.id}> · <t:${Math.floor(Date.now() / 1000)}:f>` }).setColor(0x2ecc71);
     await interaction.update({
+      content: withAdminCardTag(interaction.message.content, adminCardTag('roster', { state: 'done', text: 'done on FACEIT', by: interaction.user.id })),
       embeds: [embed],
       components: [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('roster_done').setLabel('Done on FACEIT').setStyle(ButtonStyle.Success).setDisabled(true),
@@ -9478,7 +9563,12 @@ async function handleRosterDone(interaction) {
       const original = message.embeds?.[0];
       const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
       embed.addFields({ name: 'Undone', value: [`<@${interaction.user.id}> · <t:${Math.floor(now / 1000)}:f>`, ...roleLines].join('\n').slice(0, 1024) }).setColor(0x95a5a6);
-      await message.edit({ embeds: [embed], components: [rosterAdminButtons(saved || record, { undone: true })], allowedMentions: { parse: [] } }).catch(() => null);
+      await message.edit({
+        content: withAdminCardTag(message.content, adminCardTag('roster', { state: 'done', text: 'undone', by: interaction.user.id })),
+        embeds: [embed],
+        components: [rosterAdminButtons(saved || record, { undone: true })],
+        allowedMentions: { parse: [] }
+      }).catch(() => null);
     }
     const ticket = await getTicket(record.ticketId).catch(() => null);
     if (ticket?.status === 'open') await refreshRosterPanel(ticket);
@@ -9542,7 +9632,7 @@ async function postNewCasterApplications(now = Date.now()) {
     const card = buildApplicationCard(app, { memberId, history, sheetUrl: config.casterApplicationSheetUrl, rowNumber: entry.row });
     const pings = config.casterApplicationPingIds.map((id) => `<@${id}>`).join(' ');
     const sent = await channel.send({
-      content: pings || undefined,
+      content: withAdminCardTag(pings, adminCardTag('application', { state: 'info' })),
       embeds: [new EmbedBuilder().setTitle(card.title).setDescription(card.description).setColor(0x9146ff)],
       allowedMentions: { parse: [], users: config.casterApplicationPingIds }
     }).catch((error) => {
@@ -11485,7 +11575,7 @@ async function sendScheduleStaffAlert(stored, content) {
     return false;
   }
   return Boolean(await channel.send({
-    content: `${getStaffMentions(channel.guild)}\n${content}${channelLink}`.slice(0, 2000),
+    content: withAdminCardTag(`${getStaffMentions(channel.guild)}\n${content}${channelLink}`, adminCardTag('check', { state: 'info' })),
     allowedMentions: getAdminAllowedMentions(channel.guild)
   }).catch(() => null));
 }

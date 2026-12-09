@@ -17,6 +17,7 @@
 
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 
+import { adminCardTag, withAdminCardTag } from './adminInbox.js';
 import { derivePlayoffSeedMap } from './playoffSeeds.js';
 import { appendAuditLog, getStoredMatch, getVeto, listSchedules, listTeamMappings, listVetoes, saveVeto as storeVeto, saveVetoSettings } from './store.js';
 import {
@@ -457,7 +458,7 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
     const staffChannel = config.vetoStaffChannelId ? await client.channels.fetch(config.vetoStaffChannelId).catch(() => null) : null;
     if (staffChannel?.isTextBased?.()) {
       await staffChannel.send({
-        content: `${getStaffMentions(staffChannel.guild)} ⏰ **Veto turn timed out** in <#${saved.channelId}>: **${saved.teamA} vs ${saved.teamB}**. ${vetoTurnAction(saved)} Use the staff buttons on the veto message (or \`/cf veto\`) to pause, resume or reset.`,
+        content: withAdminCardTag(`${getStaffMentions(staffChannel.guild)} ⏰ **Veto turn timed out** in <#${saved.channelId}>: **${saved.teamA} vs ${saved.teamB}**. ${vetoTurnAction(saved)} Use the staff buttons on the veto message (or \`/cf veto\`) to pause, resume or reset.`, adminCardTag('veto', { text: 'turn timed out' })),
         allowedMentions: getAdminAllowedMentions(staffChannel.guild)
       }).catch(() => null);
     }
@@ -738,7 +739,7 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
     const channelId = config.vetoStaffChannelId;
     const channel = channelId ? await client.channels.fetch(channelId).catch(() => null) : null;
     if (!channel?.isTextBased?.()) return;
-    await channel.send({ embeds: vetoMessagePayload(veto, stored).embeds });
+    await channel.send({ content: adminCardTag('veto', { state: 'info', text: 'finished' }), embeds: vetoMessagePayload(veto, stored).embeds, allowedMentions: { parse: [] } });
   }
 
   // The veto can't start (seeds, map pool or Grand Final advantage team missing): say so once.

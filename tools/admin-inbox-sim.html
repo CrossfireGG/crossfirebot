@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin inbox simulator</title>
+<style>
+  :root { --bg:#313338; --side:#2b2d31; --rail:#1e1f22; --card:#2b2d31; --text:#dbdee1; --muted:#949ba4; --line:#3f4147; --blurple:#5865f2; --grey:#4e5058; --green:#248046; --red:#da373c; --input:#1e1f22; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 "gg sans","Segoe UI",system-ui,sans-serif; display:flex; height:100vh; overflow:hidden; }
+  aside.controls { width:310px; flex:none; background:var(--rail); padding:16px; overflow:auto; border-right:1px solid var(--line); }
+  nav { width:250px; flex:none; background:var(--side); padding:12px 8px; overflow:auto; }
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  h1 { font-size:16px; margin:0 0 4px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:18px 0 8px; }
+  p.note { color:var(--muted); font-size:13px; margin:0 0 8px; }
+  button { font:inherit; font-weight:500; color:#fff; border:0; border-radius:4px; padding:7px 12px; cursor:pointer; }
+  button:hover { filter:brightness(1.12); }
+  button:disabled { opacity:.5; cursor:not-allowed; filter:none; }
+  .primary { background:var(--blurple); } .secondary { background:var(--grey); } .danger { background:var(--red); } .success { background:var(--green); } .link { background:var(--grey); }
+  .sim { outline:1px dashed #949ba4; outline-offset:-3px; }
+  .layouts { display:grid; gap:6px; }
+  .layouts button { text-align:left; background:var(--side); border:1px solid var(--line); color:var(--text); }
+  .layouts button.on { border-color:var(--blurple); background:#3c4270; color:#fff; }
+  .events { display:grid; gap:5px; }
+  .events button { text-align:left; background:var(--side); color:var(--text); font-size:13px; padding:6px 10px; }
+  .check { display:flex; gap:8px; align-items:flex-start; font-size:13px; margin-top:10px; }
+  .check input { margin-top:3px; }
+  pre.env { background:var(--side); border:1px solid var(--line); border-radius:4px; padding:8px; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
+  .server { font-weight:700; padding:4px 8px 10px; border-bottom:1px solid var(--line); margin-bottom:8px; }
+  .server small { display:block; font-weight:400; color:var(--muted); font-size:12px; }
+  .cat { font-size:12px; text-transform:uppercase; color:var(--muted); padding:10px 8px 4px; letter-spacing:.03em; }
+  .chan { display:flex; align-items:center; gap:6px; width:100%; text-align:left; background:none; color:var(--muted); padding:6px 8px; border-radius:4px; font-weight:500; }
+  .chan:hover { background:#35373c; color:var(--text); } .chan.on { background:#404249; color:#fff; }
+  .chan .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .badge { background:#f23f43; color:#fff; border-radius:9px; font-size:11px; font-weight:700; padding:0 6px; min-width:18px; text-align:center; }
+  .openb { background:#4e5058; color:#fff; border-radius:9px; font-size:11px; padding:0 6px; }
+  .stats { display:flex; gap:10px; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .stat { background:var(--side); border-radius:6px; padding:8px 12px; min-width:120px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .stat.warn b { color:#f0b232; }
+  .chanhead { padding:10px 20px; border-bottom:1px solid var(--line); color:var(--muted); font-size:13px; }
+  .chanhead b { color:var(--text); font-size:16px; margin-right:8px; }
+  #feed { flex:1; overflow:auto; padding:16px 20px 40px; }
+  .msg { display:flex; gap:14px; max-width:780px; margin-bottom:16px; }
+  .avatar { width:40px; height:40px; border-radius:50%; background:#ff5500; flex:none; display:grid; place-items:center; font-weight:700; color:#fff; font-size:12px; }
+  .who { font-weight:600; } .botb { background:var(--blurple); color:#fff; font-size:10px; border-radius:3px; padding:1px 5px; margin-left:6px; vertical-align:middle; }
+  .when { color:var(--muted); font-size:12px; margin-left:6px; }
+  .pinged { background:rgba(240,178,50,.08); border-left:2px solid #f0b232; margin-left:-12px; padding-left:10px; }
+  .tag { display:inline-block; margin:2px 0 4px; font-size:13px; background:#232428; border:1px solid var(--line); border-radius:4px; padding:2px 8px; }
+  .body { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .embed { margin-top:6px; background:var(--card); border-left:4px solid var(--green); border-radius:4px; padding:10px 14px; max-width:560px; }
+  .embed .title { font-weight:700; margin-bottom:4px; }
+  .embed .desc { white-space:pre-wrap; font-size:14px; }
+  .fields { display:flex; flex-wrap:wrap; gap:0 16px; }
+  .field { margin-top:8px; flex:1 1 100%; } .field.inline { flex:1 1 30%; }
+  .field .name { font-weight:700; font-size:13px; } .field .value { white-space:pre-wrap; font-size:13px; overflow-wrap:anywhere; }
+  .foot { color:var(--muted); font-size:12px; margin-top:8px; }
+  .rowb { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .reacts { margin-top:6px; } .reacts span { background:#2b2d31; border:1px solid var(--line); border-radius:8px; padding:1px 8px; font-size:13px; margin-right:4px; }
+  .mention { background:#3c4270; color:#c9cdfb; border-radius:3px; padding:0 2px; font-weight:500; }
+  .empty { color:var(--muted); max-width:560px; }
+  .toast { position:fixed; right:18px; bottom:18px; background:#2a2f45; border-left:4px solid var(--blurple); padding:10px 14px; border-radius:4px; max-width:380px; font-size:14px; }
+  .toast.bad { background:#3a2a2c; border-left-color:#f23f43; }
+  .toast small { display:block; color:var(--muted); }
+</style>
+</head>
+<body>
+<aside class="controls">
+  <h1>Admin inbox simulator</h1>
+  <p class="note">Where the bot's admin alerts land in CROSSFIRE INTERNAL, before and with ADMIN_CHANNEL_ID. You're <b>Crown</b> (Tournament Operations). Nothing is posted to Discord.</p>
+
+  <h2>Setup</h2>
+  <div class="layouts" id="layouts"></div>
+  <label class="check"><input type="checkbox" id="changes"> <span><b>Inbox lines on</b> (the bot now)<br><span style="color:var(--muted)">A first line on every card saying what it is and who handled it · schedule cards marked approved / denied · no second ping for a roster change. Off = the bot before.</span></span></label>
+
+  <h2>Make something happen</h2>
+  <div class="events" id="events"></div>
+  <div class="rowb">
+    <button class="primary" id="evening">▶ Play a match night</button>
+    <button class="secondary" id="reset">Clear</button>
+  </div>
+  <p class="note" style="margin-top:8px">Tip: play a match night, click a few cards, then switch the setup. The same alerts are re-sorted.</p>
+
+  <h2>Railway settings</h2>
+  <pre class="env" id="env"></pre>
+</aside>
+<nav>
+  <div class="server">CROSSFIRE INTERNAL<small>channels admins have to watch</small></div>
+  <div class="cat">Admin</div>
+  <div id="channels"></div>
+</nav>
+<main>
+  <div class="stats" id="stats"></div>
+  <div class="chanhead" id="chanhead"></div>
+  <div id="feed"></div>
+</main>
+<div id="toast"></div>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var state = null;
+var current = null;
+var toastTimer = null;
+
+function esc(text) { var d = document.createElement('div'); d.textContent = text == null ? '' : String(text); return d.innerHTML; }
+function swap(html, from, to) { return html.split(from).join(to); }
+function md(text) {
+  var html = esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  html = html.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" style="color:#00a8fc">$1</a>');
+  state.people.forEach(function (p) { html = swap(html, '&lt;@' + p.id + '&gt;', '<span class="mention">@' + esc(p.name) + '</span>'); });
+  Object.keys(state.roles).forEach(function (id) { html = swap(html, '&lt;@&amp;' + id + '&gt;', '<span class="mention">@' + esc(state.roles[id]) + '</span>'); });
+  Object.keys(state.channelNames).forEach(function (id) { html = swap(html, '&lt;#' + id + '&gt;', '<span class="mention">#' + esc(state.channelNames[id]) + '</span>'); });
+  html = html.replace(/&lt;#([a-z-]+)&gt;/g, '<span class="mention">#$1</span>');
+  html = html.replace(/&lt;#\d+&gt;/g, '<span class="mention">#ticket</span>');
+  html = html.replace(/&lt;@\d+&gt;/g, '<span class="mention">@someone</span>');
+  return html.replace(/&lt;t:(\d+):[A-Za-z]&gt;/g, function (all, seconds) {
+    return '<span class="mention">' + esc(new Date(Number(seconds) * 1000).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) + ' ET</span>';
+  });
+}
+function hex(color) { return '#' + ('000000' + Number(color || 0).toString(16)).slice(-6); }
+
+function call(body) {
+  return fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .then(function (r) { return r.json(); })
+    .then(function (data) {
+      state = data;
+      if (!state.channels.some(function (c) { return c.key === current; })) current = state.channels[0].key;
+      if (data.error) toast(data.error, true);
+      else if (data.notice) toast(data.notice, false);
+      draw();
+    });
+}
+
+function toast(text, bad) {
+  $('toast').innerHTML = '<div class="toast' + (bad ? ' bad' : '') + '">' + md(text) + '<small>only you can see this</small></div>';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { $('toast').innerHTML = ''; }, 3500);
+}
+
+function draw() {
+  $('layouts').innerHTML = Object.keys(state.layouts).map(function (key) {
+    return '<button data-layout="' + key + '" class="' + (key === state.layout ? 'on' : '') + '">' + esc(state.layouts[key]) + '' + '</button>';
+  }).join('');
+  $('changes').checked = state.inboxLines;
+  $('events').innerHTML = Object.keys(state.events).map(function (key) {
+    return '<button data-event="' + key + '">' + esc(state.events[key]) + '</button>';
+  }).join('');
+  $('env').textContent = state.env.join('\n');
+
+  $('channels').innerHTML = state.channels.map(function (c) {
+    var pings = c.opsPings;
+    return '<button class="chan' + (c.key === current ? ' on' : '') + '" data-chan="' + c.key + '"><span>#</span><span class="nm">' + esc(c.name) + '</span>' +
+      (c.open ? '<span class="openb" title="waiting on an admin">' + c.open + ' open</span>' : '') +
+      (pings ? '<span class="badge" title="@Tournament Operations pings">' + pings + '</span>' : '') + '</button>';
+  }).join('');
+
+  var s = state.stats;
+  $('stats').innerHTML = [
+    ['Channels to watch', s.channels, false],
+    ['@Tournament Ops pings', s.opsPings, false],
+    ['Actually waiting on an admin', s.open, false],
+    ['Cards that look open (live buttons)', s.looksOpen, s.looksOpen > s.open]
+  ].map(function (x) { return '<div class="stat' + (x[2] ? ' warn' : '') + '"><b>' + x[1] + '</b><span>' + esc(x[0]) + '</span></div>'; }).join('');
+
+  var chan = state.channels.filter(function (c) { return c.key === current; })[0];
+  $('chanhead').innerHTML = '<b># ' + esc(chan.name) + '</b>' + esc(chan.purpose);
+  if (!chan.messages.length) {
+    $('feed').innerHTML = '<p class="empty">Nothing here yet. Use <b>Make something happen</b> or <b>Play a match night</b> on the left.</p>';
+    return;
+  }
+  $('feed').innerHTML = chan.messages.map(drawMessage).join('');
+  $('feed').scrollTop = $('feed').scrollHeight;
+}
+
+function drawMessage(m) {
+  var pinged = m.pings.roles.length || m.pings.users.length;
+  var html = '<div class="msg' + (pinged ? ' pinged' : '') + '"><div class="avatar">CF</div><div style="min-width:0;flex:1">';
+  html += '<div><span class="who">Crossfire Bot</span><span class="botb">APP</span><span class="when">' + esc(new Date(m.at).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' })) + ' ET</span></div>';
+  if (m.content) html += '<div class="body">' + md(m.content) + '</div>';
+  if (m.embed) {
+    html += '<div class="embed" style="border-left-color:' + hex(m.embed.color) + '">';
+    html += '<div class="title">' + md(m.embed.title) + '</div>';
+    if (m.embed.description) html += '<div class="desc">' + md(m.embed.description) + '</div>';
+    html += '<div class="fields">' + (m.embed.fields || []).map(function (f) {
+      return '<div class="field' + (f.inline ? ' inline' : '') + '"><div class="name">' + md(f.name) + '</div><div class="value">' + md(f.value) + '</div></div>';
+    }).join('') + '</div>';
+    if (m.embed.footer) html += '<div class="foot">' + esc(m.embed.footer) + '</div>';
+    html += '</div>';
+  }
+  if (m.buttons.length) {
+    html += '<div class="rowb">' + m.buttons.map(function (b) {
+      if (b.url) return '<button class="link" disabled title="opens Discord / FACEIT">' + esc(b.label) + ' ↗</button>';
+      return '<button class="' + b.style + (b.sim ? ' sim' : '') + '" data-item="' + m.itemId + '" data-action="' + b.action + '"' + (b.disabled ? ' disabled' : '') + (b.sim ? ' title="Not on the alert: this stands in for closing the ticket from inside it"' : '') + '>' + esc(b.label) + '</button>';
+    }).join('') + '</div>';
+  }
+  if (m.reactions.length) html += '<div class="reacts">' + m.reactions.map(function (r) { return '<span>' + r + ' 1</span>'; }).join('') + '</div>';
+  return html + '</div></div>';
+}
+
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.layout) return call({ layout: t.dataset.layout });
+  if (t.dataset.event) return call({ event: t.dataset.event });
+  if (t.dataset.chan) { current = t.dataset.chan; return draw(); }
+  if (t.dataset.action) return call({ as: 'crown', item: t.dataset.item, action: t.dataset.action });
+  if (t.id === 'evening') return call({ evening: true });
+  if (t.id === 'reset') return call({ reset: true });
+});
+$('changes').addEventListener('change', function () { call({ inboxLines: $('changes').checked }); });
+call({});
+</script>
+</body>
+</html>
