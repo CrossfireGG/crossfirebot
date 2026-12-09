@@ -17,7 +17,7 @@
 
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 
-import { adminCardTag, withAdminCardTag } from './adminInbox.js';
+import { VETO_TIMEOUT_TAG, withAdminCardTag } from './adminInbox.js';
 import { derivePlayoffSeedMap } from './playoffSeeds.js';
 import { appendAuditLog, getStoredMatch, getVeto, listSchedules, listTeamMappings, listVetoes, saveVeto as storeVeto, saveVetoSettings } from './store.js';
 import {
@@ -458,7 +458,7 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
     const staffChannel = config.vetoStaffChannelId ? await client.channels.fetch(config.vetoStaffChannelId).catch(() => null) : null;
     if (staffChannel?.isTextBased?.()) {
       await staffChannel.send({
-        content: withAdminCardTag(`${getStaffMentions(staffChannel.guild)} ⏰ **Veto turn timed out** in <#${saved.channelId}>: **${saved.teamA} vs ${saved.teamB}**. ${vetoTurnAction(saved)} Use the staff buttons on the veto message (or \`/cf veto\`) to pause, resume or reset.`, adminCardTag('veto', { text: 'turn timed out' })),
+        content: withAdminCardTag(`${getStaffMentions(staffChannel.guild)} ⏰ **Veto turn timed out** in <#${saved.channelId}>: **${saved.teamA} vs ${saved.teamB}**. ${vetoTurnAction(saved)} Use the staff buttons on the veto message (or \`/cf veto\`) to pause, resume or reset.`, VETO_TIMEOUT_TAG),
         allowedMentions: getAdminAllowedMentions(staffChannel.guild)
       }).catch(() => null);
     }

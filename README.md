@@ -85,13 +85,13 @@ The inbox is a to-do list. Every card is short: a first line saying what it is a
 | `🔁 Roster change` · needs an admin | nobody (the roster ticket already pinged), or the admin who claimed the ticket | Done on FACEIT, Undo, Open team on FACEIT | Done on FACEIT or Undo |
 | `📅 Schedule` · approve and put it on FACEIT | Tournament Ops | Approve, Deny, FACEIT room | Approve or Deny (stays with **Retry sheet sync** if the Google Sheet sync failed) |
 | `📺 Stream request` · needs an admin | nobody | Approve, Deny, Stream, FACEIT room, X | decided (approved, denied, canceled, withdrawn, expired). A failed website publish keeps it with Retry / Revoke |
-| `⏰ Veto` · turn timed out | Tournament Ops | (on the veto message) | stays |
+| `⏰ Veto` · turn timed out | Tournament Ops | (on the veto message) | after 24 hours |
 | `📅 Schedule check` · FYI | nobody | none | after 24 hours |
 | `📺 Stream request` · FYI (caster withdrew, sheet problems, permission problems) | nobody | none | after 24 hours |
 | `🎙️ Streaming application` · FYI | BignTallMatt | none | after 24 hours |
 | `📝 Post-cast form` · FYI | Crown, BignTallMatt | none | after 24 hours |
 
-FYI cards have nothing to click, so the bot deletes its own once they are 24 hours old. It checks every hour, also right after a restart, so one goes 24 to 25 hours after it was posted.
+FYI and veto timeout cards have nothing to click in the inbox, so the bot deletes its own once they are 24 hours old. It checks every hour, also right after a restart, so one goes 24 to 25 hours after it was posted.
 
 Not posted any more: the copy of every finished veto, the separate "website publish failed" notice (the stream card says it), "couldn't DM the caster" (console and audit log), and "approved time unreadable" when the bot fixed it itself (still posted if the sheet couldn't be updated). Once a roster change is marked Done on FACEIT its card is gone, so Undo is only there until then. `/cf streams action:inspect` still shows any stream request in full.
 

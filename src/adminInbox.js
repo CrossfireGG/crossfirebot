@@ -43,19 +43,21 @@ export function withAdminCardTag(content, tag) {
   return (rest ? `${tag}\n${rest}` : tag).slice(0, 2000);
 }
 
-// FYI cards (state 'info': schedule checks, caster withdrawals, applications, post-cast forms) have
-// nothing to click, so the bot deletes its own after FYI_CARD_LIFETIME_MS (index.js sweeps hourly).
-export const FYI_CARD_LIFETIME_MS = 24 * 60 * 60 * 1000;
-const FYI_TAGS = new Set(Object.keys(ADMIN_CARD_TYPES).map((kind) => adminCardTag(kind, { state: 'info' })));
+// Notice cards have nothing to click in the inbox, so the bot deletes its own after
+// NOTICE_CARD_LIFETIME_MS (index.js sweeps hourly): the FYI cards (state 'info': schedule checks,
+// caster withdrawals, applications, post-cast forms) and the veto timeout (fixed on the veto message).
+export const NOTICE_CARD_LIFETIME_MS = 24 * 60 * 60 * 1000;
+export const VETO_TIMEOUT_TAG = adminCardTag('veto', { text: 'turn timed out' });
+const NOTICE_TAGS = new Set([...Object.keys(ADMIN_CARD_TYPES).map((kind) => adminCardTag(kind, { state: 'info' })), VETO_TIMEOUT_TAG]);
 
-export function isFyiCard(content) {
-  return FYI_TAGS.has(String(content || '').split('\n')[0].trim());
+export function isNoticeCard(content) {
+  return NOTICE_TAGS.has(String(content || '').split('\n')[0].trim());
 }
 
-// The messages to delete: the bot's own FYI cards at least lifetimeMs old. Anything else is kept.
-export function expiredFyiCards(messages, { botId, now = Date.now(), lifetimeMs = FYI_CARD_LIFETIME_MS } = {}) {
+// The messages to delete: the bot's own notice cards at least lifetimeMs old. Anything else is kept.
+export function expiredNoticeCards(messages, { botId, now = Date.now(), lifetimeMs = NOTICE_CARD_LIFETIME_MS } = {}) {
   return [...messages].filter((message) => message?.author?.id === botId
-    && isFyiCard(message.content)
+    && isNoticeCard(message.content)
     && now - Number(message.createdTimestamp || now) >= lifetimeMs);
 }
 

@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import {
   adminCardTag,
   callAdminCardText,
-  expiredFyiCards,
-  FYI_CARD_LIFETIME_MS,
+  expiredNoticeCards,
+  NOTICE_CARD_LIFETIME_MS,
   isAdminCardTag,
-  isFyiCard,
+  isNoticeCard,
   rosterCardText,
   scheduleCardText,
   streamCardText,
@@ -25,25 +25,27 @@ test('the inbox line says what a card is and whether it still needs an admin', (
   assert.throws(() => adminCardTag('nope'), /Unknown admin card type/);
 });
 
-test('FYI cards are deleted after 24 hours; nothing else is', () => {
+test('FYI and veto timeout cards are deleted after 24 hours; nothing else is', () => {
   const bot = '111111111111111111';
   const now = Date.parse('2026-12-10T12:00:00Z');
   const hours = (n) => now - n * 60 * 60 * 1000;
   const card = (id, content, createdTimestamp, author = bot) => ({ id, content, createdTimestamp, author: { id: author } });
-  assert.equal(FYI_CARD_LIFETIME_MS, 24 * 60 * 60 * 1000);
-  assert.equal(isFyiCard(withAdminCardTag('⏰ **Time mismatch: A vs B**', adminCardTag('check', { state: 'info' }))), true);
-  assert.equal(isFyiCard(adminCardTag('form', { state: 'info' })), true);
-  assert.equal(isFyiCard(withAdminCardTag('x', adminCardTag('ticket'))), false);
-  assert.equal(isFyiCard('📅 **Schedule check** · FYI is what this line says'), false);
+  assert.equal(NOTICE_CARD_LIFETIME_MS, 24 * 60 * 60 * 1000);
+  assert.equal(isNoticeCard(withAdminCardTag('⏰ **Time mismatch: A vs B**', adminCardTag('check', { state: 'info' }))), true);
+  assert.equal(isNoticeCard(adminCardTag('form', { state: 'info' })), true);
+  assert.equal(isNoticeCard(withAdminCardTag('x', adminCardTag('ticket'))), false);
+  assert.equal(isNoticeCard('📅 **Schedule check** · FYI is what this line says'), false);
   const messages = [
     card('old-fyi', withAdminCardTag('A caster pulled out', adminCardTag('stream', { state: 'info' })), hours(25)),
     card('exactly-24h', adminCardTag('application', { state: 'info' }), hours(24)),
     card('new-fyi', adminCardTag('check', { state: 'info' }), hours(23)),
     card('old-open-card', withAdminCardTag('x', adminCardTag('ticket')), hours(48)),
-    card('old-veto', withAdminCardTag('x', adminCardTag('veto', { text: 'turn timed out' })), hours(48)),
+    card('old-veto-timeout', withAdminCardTag('<@&1> ⏰ **Veto turn timed out** in <#2>', adminCardTag('veto', { text: 'turn timed out' })), hours(48)),
+    card('new-veto-timeout', adminCardTag('veto', { text: 'turn timed out' }), hours(2)),
+    card('other-veto-card', withAdminCardTag('x', adminCardTag('veto')), hours(48)),
     card('someone-else', adminCardTag('check', { state: 'info' }), hours(48), '222222222222222222')
   ];
-  assert.deepEqual(expiredFyiCards(messages, { botId: bot, now }).map((m) => m.id), ['old-fyi', 'exactly-24h']);
+  assert.deepEqual(expiredNoticeCards(messages, { botId: bot, now }).map((m) => m.id), ['old-fyi', 'exactly-24h', 'old-veto-timeout']);
 });
 
 test('the inbox line is put on top once and replaced as the card is handled', () => {
