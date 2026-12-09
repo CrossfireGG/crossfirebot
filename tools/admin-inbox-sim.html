@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin inbox simulator</title>
+<style>
+  :root { --bg:#313338; --side:#2b2d31; --rail:#1e1f22; --card:#2b2d31; --text:#dbdee1; --muted:#949ba4; --line:#3f4147; --blurple:#5865f2; --grey:#4e5058; --green:#248046; --red:#da373c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 "gg sans","Segoe UI",system-ui,sans-serif; display:flex; height:100vh; overflow:hidden; }
+  aside { width:310px; flex:none; background:var(--rail); padding:16px; overflow:auto; border-right:1px solid var(--line); }
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  h1 { font-size:16px; margin:0 0 4px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:18px 0 8px; }
+  p.note { color:var(--muted); font-size:13px; margin:0 0 8px; }
+  button { font:inherit; font-weight:500; color:#fff; border:0; border-radius:4px; padding:7px 12px; cursor:pointer; }
+  button:hover { filter:brightness(1.12); }
+  button:disabled { opacity:.5; cursor:not-allowed; filter:none; }
+  .primary { background:var(--blurple); } .secondary { background:var(--grey); } .danger { background:var(--red); } .success { background:var(--green); } .link { background:var(--grey); }
+  .sim { outline:1px dashed #949ba4; outline-offset:-3px; }
+  .events { display:grid; gap:5px; }
+  .events button { text-align:left; background:var(--side); color:var(--text); font-size:13px; padding:6px 10px; }
+  .rowb { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .cleared { font-size:13px; color:var(--muted); display:grid; gap:3px; }
+  .stats { display:flex; gap:10px; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .stat { background:var(--side); border-radius:6px; padding:8px 12px; min-width:120px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .chanhead { padding:10px 20px; border-bottom:1px solid var(--line); color:var(--muted); font-size:13px; }
+  .chanhead b { color:var(--text); font-size:16px; margin-right:8px; }
+  #feed { flex:1; overflow:auto; padding:16px 20px 40px; }
+  .msg { display:flex; gap:14px; max-width:780px; margin-bottom:16px; }
+  .avatar { width:40px; height:40px; border-radius:50%; background:#ff5500; flex:none; display:grid; place-items:center; font-weight:700; color:#fff; font-size:12px; }
+  .who { font-weight:600; } .botb { background:var(--blurple); color:#fff; font-size:10px; border-radius:3px; padding:1px 5px; margin-left:6px; vertical-align:middle; }
+  .when { color:var(--muted); font-size:12px; margin-left:6px; }
+  .pinged { background:rgba(240,178,50,.08); border-left:2px solid #f0b232; margin-left:-12px; padding-left:10px; }
+  .body { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .embed { margin-top:6px; background:var(--card); border-left:4px solid var(--green); border-radius:4px; padding:10px 14px; max-width:560px; }
+  .embed .title { font-weight:700; margin-bottom:4px; }
+  .embed .desc { white-space:pre-wrap; font-size:14px; }
+  .mention { background:#3c4270; color:#c9cdfb; border-radius:3px; padding:0 2px; font-weight:500; }
+  .empty { color:var(--muted); max-width:560px; }
+  .toast { position:fixed; right:18px; bottom:18px; background:#2a2f45; border-left:4px solid var(--blurple); padding:10px 14px; border-radius:4px; max-width:380px; font-size:14px; }
+  .toast.bad { background:#3a2a2c; border-left-color:#f23f43; }
+  .toast small { display:block; color:var(--muted); }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Admin inbox simulator</h1>
+  <p class="note">The one admin channel through a match night. You're <b>Crown</b> (Tournament Operations). Nothing is posted to Discord.</p>
+  <h2>Make something happen</h2>
+  <div class="events" id="events"></div>
+  <div class="rowb">
+    <button class="primary" id="evening">▶ Play a match night</button>
+    <button class="secondary" id="reset">Clear</button>
+  </div>
+  <p class="note" style="margin-top:8px">Buttons with a dashed edge aren't on the real card: they stand in for something that happens elsewhere (closing a ticket inside it, a Google Sheet failure).</p>
+  <h2>Cleared from the inbox</h2>
+  <div class="cleared" id="cleared"></div>
+</aside>
+<main>
+  <div class="stats" id="stats"></div>
+  <div class="chanhead"><b># admin-inbox</b>ADMIN_CHANNEL_ID = 1570180203026849792</div>
+  <div id="feed"></div>
+</main>
+<div id="toast"></div>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var state = null;
+var toastTimer = null;
+
+function esc(text) { var d = document.createElement('div'); d.textContent = text == null ? '' : String(text); return d.innerHTML; }
+function swap(html, from, to) { return html.split(from).join(to); }
+function md(text) {
+  var html = esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  html = html.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" style="color:#00a8fc">$1</a>');
+  html = html.replace(/&lt;(https?:[^&\s]+)&gt;/g, '<a href="$1" style="color:#00a8fc">$1</a>');
+  state.people.forEach(function (p) { html = swap(html, '&lt;@' + p.id + '&gt;', '<span class="mention">@' + esc(p.name) + '</span>'); });
+  Object.keys(state.roles).forEach(function (id) { html = swap(html, '&lt;@&amp;' + id + '&gt;', '<span class="mention">@' + esc(state.roles[id]) + '</span>'); });
+  Object.keys(state.channelNames).forEach(function (id) { html = swap(html, '&lt;#' + id + '&gt;', '<span class="mention">#' + esc(state.channelNames[id]) + '</span>'); });
+  return html.replace(/&lt;t:(\d+):[A-Za-z]&gt;/g, function (all, seconds) {
+    return '<span class="mention">' + esc(new Date(Number(seconds) * 1000).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) + ' ET</span>';
+  });
+}
+function clock(ms) { return new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }); }
+
+function call(body) {
+  return fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .then(function (r) { return r.json(); })
+    .then(function (data) {
+      state = data;
+      if (data.error) toast(data.error, true);
+      else if (data.notice) toast(data.notice, false);
+      draw();
+    });
+}
+
+function toast(text, bad) {
+  $('toast').innerHTML = '<div class="toast' + (bad ? ' bad' : '') + '">' + esc(text) + '<small>only you can see this</small></div>';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { $('toast').innerHTML = ''; }, 3500);
+}
+
+function draw() {
+  $('events').innerHTML = Object.keys(state.events).map(function (key) {
+    return '<button data-event="' + key + '">' + esc(state.events[key]) + '</button>';
+  }).join('');
+  var s = state.stats;
+  $('stats').innerHTML = [['Waiting on an admin', s.open], ['Cards in the channel', s.inChannel], ['Cleared (closed)', s.cleared], ['@Tournament Ops pings', s.opsPings]]
+    .map(function (x) { return '<div class="stat"><b>' + x[1] + '</b><span>' + esc(x[0]) + '</span></div>'; }).join('');
+  $('cleared').innerHTML = state.cleared.length
+    ? state.cleared.map(function (c) { return '<div>' + esc(clock(c.at)) + ' · ' + esc(c.kind) + ' · ' + esc(c.how) + '</div>'; }).join('')
+    : '<div>Nothing yet.</div>';
+  if (!state.messages.length) {
+    $('feed').innerHTML = '<p class="empty">The inbox is empty. Use <b>Make something happen</b> or <b>Play a match night</b> on the left.</p>';
+    return;
+  }
+  $('feed').innerHTML = state.messages.map(drawMessage).join('');
+  $('feed').scrollTop = $('feed').scrollHeight;
+}
+
+function drawMessage(m) {
+  var pinged = m.pings.roles.length || m.pings.users.length;
+  var html = '<div class="msg' + (pinged ? ' pinged' : '') + '"><div class="avatar">CF</div><div style="min-width:0;flex:1">';
+  html += '<div><span class="who">Crossfire Bot</span><span class="botb">APP</span><span class="when">' + esc(clock(m.at)) + ' ET</span></div>';
+  html += '<div class="body">' + md(m.content) + '</div>';
+  if (m.embed) html += '<div class="embed" style="border-left-color:#9146ff"><div class="title">' + md(m.embed.title) + '</div><div class="desc">' + md(m.embed.description) + '</div></div>';
+  if (m.buttons.length) {
+    html += '<div class="rowb">' + m.buttons.map(function (b) {
+      if (!b.action) return '<button class="link" disabled>' + esc(b.label) + ' ↗</button>';
+      return '<button class="' + b.style + (b.sim ? ' sim' : '') + '" data-item="' + m.itemId + '" data-action="' + b.action + '">' + esc(b.label) + '</button>';
+    }).join('') + '</div>';
+  }
+  return html + '</div></div>';
+}
+
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.event) return call({ event: t.dataset.event });
+  if (t.dataset.action) return call({ as: 'crown', item: t.dataset.item, action: t.dataset.action });
+  if (t.id === 'evening') return call({ evening: true });
+  if (t.id === 'reset') return call({ reset: true });
+});
+call({});
+</script>
+</body>
+</html>

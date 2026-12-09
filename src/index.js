@@ -241,6 +241,7 @@ import { normalizeScheduleText, parseScheduleClock } from './scheduleInput.js';
 import { buildMatchResult } from './matchResult.js';
 import { createFireCrownThrottle, isFireCrownMention } from './fireCrown.js';
 import { buildApplicationCard, parseApplication } from './casterApplications.js';
+import { adminCardTag, callAdminCardText, rosterCardText, scheduleCardText, streamCardText, withAdminCardTag, withoutPingLine } from './adminInbox.js';
 import {
   buildRosterChangePost,
   faceitNicknameFromUrl,
@@ -893,6 +894,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     if (interaction.isButton() && interaction.customId.startsWith('calladmin_claim:')) {
       await handleCallAdminClaim(interaction);
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('calladmin_resolve:')) {
+      await handleCallAdminResolve(interaction);
     }
   } catch (error) {
     console.error(error);
@@ -2087,6 +2092,34 @@ async function handleCallAdminReaction(reaction, user) {
     await saveAdminTicket({ ...ticket, status: 'claimed', claimedBy: user.id, claimedAt: new Date().toISOString() });
     await appendAuditLog({ type: 'admin_ticket_claimed', matchId: ticket.matchId, actorId: user.id, ticketId: ticket.id });
   }
+  await markCallAdminAlertClaimed(message, matchChannelId, user.id);
+}
+
+// The calladmin alert once someone has claimed it: the inbox line says who, the ping goes, and
+// Claim becomes Resolved, which clears the card from the inbox.
+async function markCallAdminAlertClaimed(message, matchChannelId, adminId) {
+  const buttons = (message.components || []).flatMap((row) => row.components || []);
+  if (buttons.some((button) => String(button.customId || '').startsWith('calladmin_resolve'))) return;
+  if (message.embeds?.[0]?.fields?.some((field) => field.name === 'Claimed by')) return;
+  const faceitUrl = buttons.find((button) => button.url)?.url || null;
+  await message.edit({
+    content: withAdminCardTag(withoutPingLine(message.content), adminCardTag('calladmin', { state: 'claimed', by: adminId })),
+    components: [callAdminClaimButton(matchChannelId, true, faceitUrl)],
+    allowedMentions: { parse: [] }
+  }).catch(() => null);
+}
+
+// Resolved on a claimed calladmin alert: the request is done, so the card leaves the inbox.
+async function handleCallAdminResolve(interaction) {
+  if (!isAdminStaff(interaction.member)) {
+    await interaction.reply({ content: 'Only match staff/admins can do that.', ephemeral: true });
+    return;
+  }
+  const ticket = (await listAdminTickets()).find((entry) => entry.staffMessageId === interaction.message.id);
+  if (ticket) await saveAdminTicket({ ...ticket, status: 'resolved', resolvedBy: interaction.user.id, resolvedAt: new Date().toISOString() });
+  await appendAuditLog({ type: 'admin_ticket_resolved', matchId: ticket?.matchId, actorId: interaction.user.id, ticketId: ticket?.id }).catch(() => null);
+  await interaction.deferUpdate().catch(() => null);
+  await interaction.message.delete().catch(() => null);
 }
 
 async function handleCallAdminClaim(interaction) {
@@ -2116,10 +2149,7 @@ async function handleCallAdminClaim(interaction) {
     await saveAdminTicket({ ...ticket, status: 'claimed', claimedBy: interaction.user.id, claimedAt: new Date().toISOString() });
   }
   await appendAuditLog({ type: 'admin_ticket_claimed', matchId: ticket?.matchId, actorId: interaction.user.id, ticketId: ticket?.id });
-  await interaction.message.react('✅').catch(() => null);
-  await interaction.message.edit({
-    components: [callAdminClaimButton(matchChannelId, true)]
-  }).catch(() => null);
+  await markCallAdminAlertClaimed(interaction.message, matchChannelId, interaction.user.id);
   await interaction.editReply('Claimed. I posted in the match chat that you are looking into it.');
 }
 
@@ -2163,6 +2193,7 @@ function extractDiscordChannelIdFromMessage(message) {
 
 function isCallAdminAlertMessage(message) {
   if (String(message.content || '').includes('ADMIN HELP REQUESTED')) return true;
+  if (String(message.content || '').split('\n')[0].includes('**Call admin**')) return true;
   return (message.embeds || []).some((embed) =>
     String(embed.title || '').toLowerCase().includes('admin help requested')
   );
@@ -3744,32 +3775,26 @@ async function handleCallAdmin(message, content) {
 
   const reason = content.replace(/^!(?:calladmin|admin)\s*/i, '').trim() || 'No reason given';
   const adminChannel = await getCallAdminChannel();
-  const staffMentions = getStaffMentions(message.guild);
   const allowedMentions = getAdminAllowedMentions(message.guild);
   const matchDetails = getMatchDisplayDetails(stored.match);
-
-  const alertEmbed = new EmbedBuilder()
-    .setColor(EMBED_COLORS.warning)
-    .setTitle('Admin Help Requested')
-    .setDescription(`**${stored.match.teamA} vs ${stored.match.teamB}**`)
-    .addFields([
-      matchDetails.stage ? { name: 'Stage', value: matchDetails.stage, inline: true } : null,
-      { name: 'Round', value: matchDetails.round || 'Unknown', inline: true },
-      matchDetails.group ? { name: 'Group', value: matchDetails.group, inline: true } : null,
-      { name: 'Discord Channel', value: `<#${message.channel.id}>`, inline: false },
-      { name: 'Requested By', value: `<@${message.author.id}>`, inline: true },
-      { name: 'Reason', value: reason.slice(0, 1024), inline: false },
-      stored.match.faceitUrl ? { name: 'FACEIT Match Room', value: stored.match.faceitUrl, inline: false } : null
-    ].filter(Boolean))
-    .setFooter({ text: 'Press Claim this ticket to tell the match room you are handling it.' })
-    .setTimestamp(new Date());
+  const alertContent = withAdminCardTag(callAdminCardText({
+    teamA: stored.match.teamA,
+    teamB: stored.match.teamB,
+    stage: matchDetails.stage || null,
+    round: matchDetails.round || null,
+    group: matchDetails.group || null,
+    matchChannelId: message.channel.id,
+    requestedBy: message.author.id,
+    reason,
+    pingRoleIds: allowedMentions.roles
+  }), adminCardTag('calladmin'));
+  const alertComponents = [callAdminClaimButton(message.channel.id, false, stored.match.faceitUrl)];
 
   if (adminChannel) {
     const alert = await adminChannel.send({
-      content: staffMentions,
-      embeds: [alertEmbed],
+      content: alertContent,
       allowedMentions,
-      components: [callAdminClaimButton(message.channel.id)]
+      components: alertComponents
     });
     await saveAdminTicket({
       id: `ticket-${alert.id}`,
@@ -3786,10 +3811,9 @@ async function handleCallAdmin(message, content) {
   }
 
   const alert = await message.channel.send({
-    content: staffMentions,
-    embeds: [alertEmbed],
+    content: alertContent,
     allowedMentions,
-    components: [callAdminClaimButton(message.channel.id)]
+    components: alertComponents
   });
   await saveAdminTicket({
     id: `ticket-${alert.id}`,
@@ -4337,11 +4361,10 @@ async function sendStreamRequestToStaff(request, suppliedChannel = null) {
     ? await client.channels.fetch(config.streamRequestChannelId).catch(() => null)
     : null);
   if (!channel?.isTextBased?.()) throw new Error('STREAM_REQUEST_CHANNEL_ID is not configured or accessible');
-  const embed = streamRequestEmbed(request);
   const message = await channel.send({
-    embeds: [embed],
-    components: streamReviewComponents(request),
-    allowedMentions: { roles: [], users: [], repliedUser: false }
+    content: streamCardContent(request),
+    components: streamCardComponents(request),
+    allowedMentions: { parse: [] }
   });
   await updateStreamRequest(request.id, { staffChannelId: channel.id, staffMessageId: message.id, staffPostError: null }, ['pending']);
 }
@@ -4778,7 +4801,7 @@ async function postMainStreamForm(requests, { reminder = false } = {}) {
   }
   if (!config.mainStreamFormUserIds.length) console.warn('[Forms] MAINSTREAM_FORM_USER_IDS is empty, so nobody is pinged for the main stream form.');
   const message = await channel.send({
-    content: buildMainStreamFormMessage(requests, { formLink: postCastFormLinkFor, userIds: config.mainStreamFormUserIds, reminder }),
+    content: withAdminCardTag(buildMainStreamFormMessage(requests, { formLink: postCastFormLinkFor, userIds: config.mainStreamFormUserIds, reminder }), adminCardTag('form', { state: 'info' })),
     allowedMentions: { parse: [], users: config.mainStreamFormUserIds }
   }).catch(() => null);
   return Boolean(message);
@@ -5102,7 +5125,8 @@ async function publishStreamApproval(request, interaction) {
     `\`\`\`${String(updated.lastPublishError || 'unknown').slice(0, 500)}\`\`\``,
     'The caster has **not** been told yet. Fix the site/endpoint and press **Retry website publish** on the card.'
   ].join('\n'));
-  await alertStreamStaff(`⚠️ Website publish failed for stream request ${updated.id} (${updated.matchup}). Retry from the request card above.`);
+  // The request's card now says the publish failed and has Retry; no separate notice.
+  console.warn(`[Stream] website publish failed for ${updated.id} (${updated.matchup})`);
 }
 
 async function announceStreamApproval(request) {
@@ -5133,7 +5157,10 @@ async function announceStreamApproval(request) {
   ].filter(Boolean).join('\n');
   const dmSent = await dmStreamRequester(request, { content: dmText, components: [streamCasterWithdrawRow(request, { live: true })] });
   const posted = await postToStreamOrigin(request, { embeds: [embed], components: [streamCasterWithdrawRow(request)] });
-  if (!dmSent && !posted) await alertStreamStaff(`Could not notify <@${request.requesterId}> that stream request ${request.id} was approved.`);
+  if (!dmSent && !posted) {
+    console.warn(`[Stream] could not tell ${request.requesterId} that ${request.id} was approved`);
+    await appendAuditLog({ type: 'stream_requester_unreachable', requestId: request.id, actorId: request.requesterId }).catch(() => null);
+  }
   return dmSent || posted;
 }
 
@@ -5857,8 +5884,8 @@ async function alertStreamStaff(text) {
     return false;
   }
   return channel.send({
-    content: [getStaffMentions(channel.guild), text].filter(Boolean).join('\n'),
-    allowedMentions: getAdminAllowedMentions(channel.guild)
+    content: withAdminCardTag(text, adminCardTag('stream', { state: 'info' })),
+    allowedMentions: { parse: [] }
   }).then(() => true).catch(() => false);
 }
 
@@ -5934,8 +5961,8 @@ async function notifyStreamRequester(request, text, { staffFallback = true } = {
     if (delivered) return true;
   }
   if (!staffFallback) return false;
-  const staff = config.streamRequestChannelId ? await client.channels.fetch(config.streamRequestChannelId).catch(() => null) : null;
-  await staff?.send(`Could not DM <@${request.requesterId}> about stream request ${request.id}.`).catch(() => null);
+  console.warn(`[Stream] could not DM ${request.requesterId} about ${request.id}`);
+  await appendAuditLog({ type: 'stream_requester_unreachable', requestId: request.id, actorId: request.requesterId }).catch(() => null);
   return false;
 }
 
@@ -5956,10 +5983,48 @@ async function refreshStreamRequestStaffMessage(request) {
   const channel = await client.channels.fetch(request.staffChannelId).catch(() => null);
   const message = await channel?.messages.fetch(request.staffMessageId).catch(() => null);
   if (!message) return;
+  // A decided request leaves the inbox (/cf streams action:inspect still shows it in full).
+  if (STREAM_CARD_CLOSED.has(request.status)) {
+    await message.delete().catch(() => null);
+    return;
+  }
   await message.edit({
-    embeds: [streamRequestEmbed(request)],
-    components: streamReviewComponents(request)
+    content: streamCardContent(request),
+    embeds: [],
+    components: streamCardComponents(request),
+    allowedMentions: { parse: [] }
   }).catch(() => null);
+}
+
+const STREAM_CARD_CLOSED = new Set(['approved', 'denied', 'revoked', 'canceled', 'withdrawn', 'expired']);
+
+function streamCardContent(request) {
+  const iso = request.faceitScheduledAtIso || request.dateTimeIso;
+  const timeText = (iso && discordTimestamp(iso, 'f')) || request.dateTime || 'not scheduled on FACEIT yet';
+  return withAdminCardTag(streamCardText(request, { timeText }), streamCardTag(request));
+}
+
+// Approve / Deny (or Retry / Revoke) with the links staff check before deciding.
+function streamCardComponents(request) {
+  const rows = streamReviewComponents(request);
+  if (!rows.length) return rows;
+  const links = [['Stream', request.streamUrl], ['FACEIT room', request.faceitUrl], ['X', request.socialUrl]]
+    .filter(([, url]) => /^https?:\/\//i.test(String(url || '')))
+    .map(([label, url]) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url));
+  rows[0].addComponents(...links.slice(0, 5 - rows[0].components.length));
+  return rows;
+}
+
+// The inbox line on a stream request card: waiting for a decision, or who decided.
+function streamCardTag(request) {
+  const status = request?.status || 'pending';
+  const by = request?.reviewedBy || null;
+  if (status === 'pending') return adminCardTag('stream');
+  if (status === 'publish_failed') return adminCardTag('stream', { text: 'approved, but the website publish failed' });
+  if (status === 'submission_failed') return adminCardTag('stream', { text: 'needs a review' });
+  if (status === 'approving') return adminCardTag('stream', { state: 'claimed', text: 'publishing', by });
+  const text = { withdrawn: 'withdrawn by the caster', canceled: 'canceled', expired: 'expired', revoked: 'approval revoked' }[status] || status;
+  return adminCardTag('stream', { state: 'done', text, by: ['withdrawn', 'expired'].includes(status) ? null : by });
 }
 
 // While a match is on the main stream its community casters get no IP: no prompt, no DM, nothing
@@ -7111,40 +7176,31 @@ async function applyAcceptedSchedule(channel, stored, proposal, acceptedBy) {
 async function notifyAdmins(guild, stored, proposal, acceptedBy, faceitLine) {
   const channel = await getScheduleAdminChannel();
   const allowedMentions = getAdminAllowedMentions(guild);
-  const adminEmbed = scheduleStatusEmbed({
-    title: proposal.override
-      ? (proposal.kind === 'reschedule'
-          ? 'Action Needed: Approve Tournament Ops Reschedule'
-          : 'Action Needed: Approve Tournament Ops Schedule')
-      : (proposal.kind === 'reschedule'
-          ? 'Action Needed: Approve Reschedule'
-          : 'Action Needed: Schedule On FACEIT'),
-    color: EMBED_COLORS.warning,
-    stored,
-    proposal,
-    timeLabel: 'Accepted Time',
-    actorLabel: proposal.override ? 'Set By Tournament Ops' : 'Accepted By',
-    actorId: acceptedBy,
-    footer: faceitLine,
-    warning: [
-      proposal.validation?.warning,
-      proposal.validation?.roundWindowMessage,
-      proposal.kind === 'reschedule' ? `Current/previous schedule: ${currentScheduleText(stored)}` : null
-    ].filter(Boolean).join('\n') || null
-  }).addFields({
-    name: 'Proposed By',
-    value: `<@${proposal.proposedBy}>`,
-    inline: true
-  });
+  const matchDetails = getMatchDisplayDetails(stored.match);
+  const reschedule = proposal.kind === 'reschedule';
+  const content = withAdminCardTag(scheduleCardText({
+    teamA: stored.match.teamA,
+    teamB: stored.match.teamB,
+    timeText: proposal.scheduledAtIso ? discordTimestamp(proposal.scheduledAtIso, 'f') : proposal.scheduledAt,
+    stage: matchDetails.stage || null,
+    round: matchDetails.round || null,
+    group: matchDetails.group || null,
+    matchChannelId: stored.discord.channelId,
+    previousTimeText: reschedule ? currentScheduleText(stored) : null,
+    warnings: [proposal.validation?.warning, proposal.validation?.roundWindowMessage],
+    proposedBy: proposal.override ? null : proposal.proposedBy,
+    acceptedBy: proposal.override ? null : acceptedBy,
+    setBy: proposal.override ? acceptedBy : null,
+    pingRoleIds: allowedMentions.roles
+  }), adminCardTag('schedule', { text: reschedule ? 'approve the reschedule and update FACEIT' : 'approve and put it on FACEIT' }));
   const targetChannel = channel || await guild.channels.fetch(stored.discord.channelId).catch(() => null);
 
   if (!targetChannel) return;
 
   await targetChannel.send({
-    content: getStaffMentions(guild),
-    embeds: [adminEmbed],
+    content,
     allowedMentions,
-    components: [adminDecisionButtons(proposal.id, stored.discord.channelId)]
+    components: [adminDecisionButtons(proposal.id, stored.discord.channelId, stored.match.faceitUrl)]
   });
 }
 
@@ -7465,6 +7521,7 @@ async function handleAdminScheduleDecision(interaction, approved) {
         : 'The Google Sheet was not updated because I could not find the saved match.';
       const sheetNote = sheetWarning ? ` ${sheetWarning}` : ' The Google Sheet row was synced.';
       await interaction.editReply(`This schedule request was already approved.${sheetNote}`);
+      await markScheduleCardDecided(interaction.message, { approved: true, adminId: beforeDecision.approvedBy || interaction.user.id, sheetFailed: Boolean(sheetWarning) });
     } else {
       await interaction.editReply('This schedule request was already denied.');
     }
@@ -7525,19 +7582,19 @@ async function handleAdminScheduleDecision(interaction, approved) {
       newTime: proposal?.scheduledAt || null,
       reason: proposal?.overrideReason || null
     });
-    await interaction.message.react('✅').catch(() => null);
     const missingProposalNote = proposal ? '' : ' I could not find the saved schedule request, so I used the admin message/match channel fallback.';
     const missingChannelNote = matchChannel ? '' : ' I could not find the match channel to mark yellow.';
     const renameFailureNote = renameResult?.error
       ? ` Discord blocked the channel rename: ${renameResult.error.message}`
       : '';
-    const replyPrefix = `Approved and reacted with a checkmark.${missingProposalNote}${missingChannelNote}${renameFailureNote}${faceitNote}`;
+    const replyPrefix = `Approved.${missingProposalNote}${missingChannelNote}${renameFailureNote}${faceitNote}`;
     await interaction.editReply(`${replyPrefix} Syncing the Google Sheet now...`);
     const sheetWarning = stored
       ? await logScheduleToSheet({ stored, proposal, approvedBy: interaction.user.id, acceptedBy: proposal?.acceptedBy || null })
       : 'The Google Sheet was not updated because I could not find the saved match.';
     const sheetNote = sheetWarning ? ` ${sheetWarning}` : '';
-    await interaction.editReply(`${replyPrefix}${sheetNote}`);
+    await interaction.editReply(`${replyPrefix}${sheetNote}${sheetWarning ? ' The card stays in the inbox: press **Retry sheet sync** on it to try again.' : ' The card is cleared from the inbox.'}`);
+    await markScheduleCardDecided(interaction.message, { approved: true, adminId: interaction.user.id, sheetFailed: Boolean(sheetWarning) });
     void runOperationsTick().catch((error) => console.error('Post-approval operations update failed:', error));
   } else {
     if (matchChannel && stored && proposal) {
@@ -7549,11 +7606,28 @@ async function handleAdminScheduleDecision(interaction, approved) {
       }, stored.discord);
     }
     await appendAuditLog({ type: 'schedule_denied', matchId: stored?.match?.id || proposal?.matchId, actorId: interaction.user.id });
-    await interaction.message.react('❌').catch(() => null);
     const missingProposalNote = proposal ? '' : ' I could not find the saved schedule request, so I used the admin message/match channel fallback.';
     const missingChannelNote = matchChannel ? '' : ' I could not find the match channel.';
-    await interaction.editReply(`Denied and reacted with an X.${missingProposalNote}${missingChannelNote}`);
+    await interaction.editReply(`Denied. The card is cleared from the inbox.${missingProposalNote}${missingChannelNote}`);
+    await markScheduleCardDecided(interaction.message, { approved: false, adminId: interaction.user.id });
   }
+}
+
+// The schedule card once an admin has decided: it leaves the inbox (the match room is told). If the
+// Google Sheet sync failed it stays, saying so, with a Retry sheet sync button (the approve button,
+// which re-syncs an approved request) until the sync works.
+async function markScheduleCardDecided(message, { approved, adminId, sheetFailed = false }) {
+  if (!message?.edit) return;
+  const approveId = message.components?.flatMap((row) => row.components || []).find((button) => String(button.customId || '').startsWith('admin_schedule_approve'))?.customId;
+  if (!(approved && sheetFailed && approveId)) {
+    await message.delete().catch(() => null);
+    return;
+  }
+  await message.edit({
+    content: withAdminCardTag(withoutPingLine(message.content), adminCardTag('schedule', { text: 'approved, but the Google Sheet sync failed', by: null })),
+    components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(approveId).setLabel('Retry sheet sync').setStyle(ButtonStyle.Secondary))],
+    allowedMentions: { parse: [] }
+  }).catch(() => null);
 }
 
 function normalizeMatchForDisplay(match) {
@@ -7998,7 +8072,15 @@ function ticketAlertPayload(ticket) {
     if (ticket.channelId && ticket.guildId) buttons.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open ticket').setURL(`https://discord.com/channels/${ticket.guildId}/${ticket.channelId}`));
     components.push(new ActionRowBuilder().addComponents(buttons));
   }
-  return { content: ticketAlertText(ticket, { roleIds: ticketAlertRolesFor(ticket) }), components, allowedMentions: { parse: [] } };
+  return { content: withAdminCardTag(ticketAlertText(ticket, { roleIds: ticketAlertRolesFor(ticket) }), ticketCardTag(ticket)), components, allowedMentions: { parse: [] } };
+}
+
+// The inbox line on a ticket alert: open, claimed, or closed.
+function ticketCardTag(ticket) {
+  if (ticket.status === 'closed') return adminCardTag('ticket', { state: 'done', text: 'closed', by: ticket.closedBy || null });
+  if (ticket.status === 'open' && ticket.claimedBy) return adminCardTag('ticket', { state: 'claimed', by: ticket.claimedBy });
+  if (ticket.status === 'open') return adminCardTag('ticket');
+  return adminCardTag('ticket', { state: 'done', text: ticket.status || 'handled' });
 }
 
 // Arena tickets go to the Arena staff; everything else to Tournament Operations.
@@ -8020,7 +8102,10 @@ async function refreshTicketAlert(ticket) {
   if (!ticket?.alertChannelId || !ticket.alertMessageId) return;
   const channel = await client.channels.fetch(ticket.alertChannelId).catch(() => null);
   const message = channel?.isTextBased?.() ? await channel.messages.fetch(ticket.alertMessageId).catch(() => null) : null;
-  if (message) await message.edit(ticketAlertPayload(ticket)).catch(() => null);
+  if (!message) return;
+  // A closed ticket's alert leaves the inbox: the transcript in Support Receipts is the record.
+  if (ticket.status === 'closed') await message.delete().catch(() => null);
+  else await message.edit(ticketAlertPayload(ticket)).catch(() => null);
 }
 
 function ticketHeaderPayload(ticket) {
@@ -9084,9 +9169,12 @@ async function handleTicketRoster(interaction) {
     const ticketChannel = await client.channels.fetch(ticket.channelId).catch(() => null);
     await ticketChannel?.send?.({ embeds: [embed()] }).catch(() => null);
     const adminChannel = config.rosterChangeChannelId ? await client.channels.fetch(config.rosterChangeChannelId).catch(() => null) : null;
-    // A claimed ticket pings only the admin handling it; otherwise the roster change roles.
-    const handler = (await getTicket(ticketId).catch(() => null))?.claimedBy || ticket.claimedBy || null;
-    const pings = handler ? `<@${handler}>` : config.rosterChangePingRoleIds.map((roleId) => `<@&${roleId}>`).join(' ');
+    // A claimed ticket pings only the admin handling it. An unclaimed one pings nobody when the
+    // ticket's alert already pinged Tournament Operations, so they aren't pinged twice for one
+    // request; otherwise (no alert was posted) the roster change roles.
+    const liveTicket = await getTicket(ticketId).catch(() => null);
+    const handler = liveTicket?.claimedBy || ticket.claimedBy || null;
+    const pingRoleIds = handler || (liveTicket || ticket)?.alertMessageId ? [] : config.rosterChangePingRoleIds;
     const snapshot = plan.sheetChange ? written?.snapshot || null : null;
     const record = await createRosterChange({
       ticketId,
@@ -9110,10 +9198,20 @@ async function handleTicketRoster(interaction) {
     });
     const adminPost = adminChannel?.isTextBased?.()
       ? await adminChannel.send({
-        content: pings || undefined,
-        embeds: [embed()],
+        content: withAdminCardTag(rosterCardText({
+          teamName: fresh.team.teamName,
+          group: ticket.group,
+          summary: plan.summary,
+          requesterId: interaction.user.id,
+          ticketChannelId: ticket.channelId,
+          player,
+          sheetChange: plan.sheetChange,
+          warning: plan.warning,
+          pingUserIds: handler ? [handler] : [],
+          pingRoleIds
+        }), handler ? adminCardTag('roster', { state: 'claimed', text: 'ticket claimed', by: handler }) : adminCardTag('roster')),
         components: [rosterAdminButtons(record, { teamUrl })],
-        allowedMentions: handler ? { parse: [], users: [handler] } : { parse: [], roles: config.rosterChangePingRoleIds }
+        allowedMentions: handler ? { parse: [], users: [handler] } : { parse: [], roles: pingRoleIds }
       }).catch(() => null)
       : null;
     if (record && adminPost) await saveRosterChange(record.id, { adminMessageId: adminPost.id }).catch(() => null);
@@ -9328,14 +9426,10 @@ async function rosterAdminMessage(record) {
 // Stamps the admin post "Done on FACEIT" and tells the captain.
 async function markRosterDone(record, actorId, note = null) {
   const now = Date.now();
-  const saved = await saveRosterChange(record.id, { doneAt: new Date(now).toISOString(), doneBy: actorId, doneNote: note });
+  await saveRosterChange(record.id, { doneAt: new Date(now).toISOString(), doneBy: actorId, doneNote: note });
+  // Done on FACEIT closes the change: its card leaves the inbox (the ticket keeps the full post).
   const message = await rosterAdminMessage(record);
-  if (message) {
-    const original = message.embeds?.[0];
-    const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
-    embed.addFields({ name: 'Done on FACEIT', value: [`<@${actorId}> · <t:${Math.floor(now / 1000)}:f>`, note].filter(Boolean).join('\n').slice(0, 1024) }).setColor(0x2ecc71);
-    await message.edit({ embeds: [embed], components: [rosterAdminButtons(saved || record, { done: true })], allowedMentions: { parse: [] } }).catch(() => null);
-  }
+  if (message) await message.delete().catch(() => null);
   const told = await tellRosterRequester(record, `✅ Your roster change for **${record.teamName}** is done on FACEIT: ${record.summary}`);
   await appendAuditLog({ type: 'roster_change_done', actorId, rosterChangeId: record.id, toldCaptain: told }).catch(() => null);
   return told;
@@ -9362,17 +9456,8 @@ async function handleRosterDone(interaction) {
 
   // Posts from before change records: stamp the post, nothing else.
   if (kind === 'roster_done' && !recordId) {
-    const original = interaction.message.embeds?.[0];
-    const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
-    embed.addFields({ name: 'Done on FACEIT', value: `<@${interaction.user.id}> · <t:${Math.floor(Date.now() / 1000)}:f>` }).setColor(0x2ecc71);
-    await interaction.update({
-      embeds: [embed],
-      components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('roster_done').setLabel('Done on FACEIT').setStyle(ButtonStyle.Success).setDisabled(true),
-        ...(interaction.message.components?.[0]?.components || []).filter((button) => button.url).map((button) => new ButtonBuilder().setLabel(button.label || 'Open team on FACEIT').setStyle(ButtonStyle.Link).setURL(button.url))
-      )],
-      allowedMentions: { parse: [] }
-    });
+    await interaction.deferUpdate().catch(() => null);
+    await interaction.message.delete().catch(() => null);
     await appendAuditLog({ type: 'roster_change_done', actorId: interaction.user.id, messageId: interaction.message.id }).catch(() => null);
     return;
   }
@@ -9475,14 +9560,10 @@ async function handleRosterDone(interaction) {
       roleLines.push(ok ? `🎭 ${change.action === 'add' ? 'Removed' : 'Gave back'} ${roles} ${change.action === 'add' ? 'from' : 'to'} <@${member.id}>.` : `⚠️ Couldn't change <@${member.id}>'s roles back (${roles}).`);
     }
     const now = Date.now();
-    const saved = await saveRosterChange(record.id, { undoneAt: new Date(now).toISOString(), undoneBy: interaction.user.id });
+    await saveRosterChange(record.id, { undoneAt: new Date(now).toISOString(), undoneBy: interaction.user.id });
+    // Undone closes the change too: its card leaves the inbox.
     const message = await rosterAdminMessage(record);
-    if (message) {
-      const original = message.embeds?.[0];
-      const embed = original ? EmbedBuilder.from(original) : new EmbedBuilder().setTitle('Roster change');
-      embed.addFields({ name: 'Undone', value: [`<@${interaction.user.id}> · <t:${Math.floor(now / 1000)}:f>`, ...roleLines].join('\n').slice(0, 1024) }).setColor(0x95a5a6);
-      await message.edit({ embeds: [embed], components: [rosterAdminButtons(saved || record, { undone: true })], allowedMentions: { parse: [] } }).catch(() => null);
-    }
+    if (message) await message.delete().catch(() => null);
     const ticket = await getTicket(record.ticketId).catch(() => null);
     if (ticket?.status === 'open') await refreshRosterPanel(ticket);
     const told = await tellRosterRequester(record, `↩️ An admin undid your roster change for **${record.teamName}**: ${record.summary}`);
@@ -9545,7 +9626,7 @@ async function postNewCasterApplications(now = Date.now()) {
     const card = buildApplicationCard(app, { memberId, history, sheetUrl: config.casterApplicationSheetUrl, rowNumber: entry.row });
     const pings = config.casterApplicationPingIds.map((id) => `<@${id}>`).join(' ');
     const sent = await channel.send({
-      content: pings || undefined,
+      content: withAdminCardTag(pings, adminCardTag('application', { state: 'info' })),
       embeds: [new EmbedBuilder().setTitle(card.title).setDescription(card.description).setColor(0x9146ff)],
       allowedMentions: { parse: [], users: config.casterApplicationPingIds }
     }).catch((error) => {
@@ -10014,27 +10095,27 @@ function adminActionLine(proposal) {
   return 'Admins still need to schedule this on FACEIT.';
 }
 
-function adminDecisionButtons(proposalId, channelId) {
-  return new ActionRowBuilder().addComponents(
+function adminDecisionButtons(proposalId, channelId, faceitUrl = null) {
+  const buttons = [
     new ButtonBuilder()
       .setCustomId(['admin_schedule_approve', proposalId, channelId].filter(Boolean).join(':'))
-      .setLabel('Admin approve')
+      .setLabel('Approve')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId(['admin_schedule_deny', proposalId, channelId].filter(Boolean).join(':'))
-      .setLabel('Admin deny')
+      .setLabel('Deny')
       .setStyle(ButtonStyle.Danger)
-  );
+  ];
+  if (/^https?:\/\//i.test(String(faceitUrl || ''))) buttons.push(new ButtonBuilder().setLabel('FACEIT room').setStyle(ButtonStyle.Link).setURL(faceitUrl));
+  return new ActionRowBuilder().addComponents(buttons);
 }
 
-function callAdminClaimButton(channelId, claimed = false) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`calladmin_claim:${channelId}`)
-      .setLabel(claimed ? 'Ticket claimed' : 'Claim this ticket')
-      .setStyle(claimed ? ButtonStyle.Secondary : ButtonStyle.Primary)
-      .setDisabled(claimed)
-  );
+function callAdminClaimButton(channelId, claimed = false, faceitUrl = null) {
+  const buttons = [claimed
+    ? new ButtonBuilder().setCustomId(`calladmin_resolve:${channelId}`).setLabel('Resolved').setStyle(ButtonStyle.Success)
+    : new ButtonBuilder().setCustomId(`calladmin_claim:${channelId}`).setLabel('Claim').setStyle(ButtonStyle.Primary)];
+  if (/^https?:\/\//i.test(String(faceitUrl || ''))) buttons.push(new ButtonBuilder().setLabel('FACEIT room').setStyle(ButtonStyle.Link).setURL(faceitUrl));
+  return new ActionRowBuilder().addComponents(buttons);
 }
 
 function getMemberTeam(member, discordIds) {
@@ -11434,7 +11515,8 @@ async function checkApprovedSchedules(sync, now) {
           ? await logScheduleToSheet({ stored, proposal: { ...schedule, scheduledAtIso: faceitIso, scheduledAt: faceitIso }, kind: 'auto-fix' })
           : 'the match is not stored';
         await appendAuditLog({ type: 'schedule_time_from_faceit', matchId: schedule.matchId, sheetUpdated: !warning }).catch(() => null);
-        await sendScheduleStaffAlert(stored, [
+        // The bot fixed this itself; staff only hear about it when the sheet couldn't be updated.
+        if (warning) await sendScheduleStaffAlert(stored, [
           `🛠️ **${matchLabel(stored, schedule)}**: the approved time "${String(schedule.scheduledAt || '').slice(0, 60)}" couldn't be read, so I used FACEIT's time, ${discordTimestamp(faceitIso, 'F')}.`,
           warning ? `⚠️ ${warning}` : 'The Google Sheet row is updated.'
         ].join('\n'));
@@ -11488,8 +11570,8 @@ async function sendScheduleStaffAlert(stored, content) {
     return false;
   }
   return Boolean(await channel.send({
-    content: `${getStaffMentions(channel.guild)}\n${content}${channelLink}`.slice(0, 2000),
-    allowedMentions: getAdminAllowedMentions(channel.guild)
+    content: withAdminCardTag(`${content}${channelLink}`, adminCardTag('check', { state: 'info' })),
+    allowedMentions: { parse: [] }
   }).catch(() => null));
 }
 

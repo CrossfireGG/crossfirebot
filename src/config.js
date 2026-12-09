@@ -67,6 +67,14 @@ export function getConfig() {
     throw new Error('SCHEDULE_SHEET_SECRET is required when SCHEDULE_SHEET_WEBHOOK_URL is set');
   }
 
+  // ADMIN_CHANNEL_ID: one #admin-inbox for every admin alert. When it is set, tickets, !calladmin,
+  // roster changes, schedule approvals and checks, veto staff alerts, stream requests, streaming
+  // applications and main stream post-cast forms all go there, and the separate channel settings
+  // (TICKET_ALERT_, CALL_ADMIN_, ROSTER_CHANGE_, ADMIN_SCHEDULE_, VETO_STAFF_, STREAM_REQUEST_,
+  // CASTER_APPLICATION_, MAINSTREAM_FORM_CHANNEL_ID) are ignored. Arena tickets keep their own channel.
+  const adminChannelId = parseSnowflakeList(process.env.ADMIN_CHANNEL_ID || '')[0] || null;
+  const inbox = (channelId) => adminChannelId || channelId;
+
   const rosterSpreadsheetId = process.env.ROSTER_SPREADSHEET_ID || '1zgbcvzSqo3hxsH20PH51y2xrODODNnUfGMgLrJGinng';
 
   return {
@@ -75,8 +83,9 @@ export function getConfig() {
     discordGuildId: process.env.DISCORD_GUILD_ID,
     commandGuildIds,
     discordStaffRoleId: process.env.DISCORD_STAFF_ROLE_ID || null,
-    adminScheduleChannelId: process.env.ADMIN_SCHEDULE_CHANNEL_ID || null,
-    callAdminChannelId: process.env.CALL_ADMIN_CHANNEL_ID || process.env.ADMIN_SCHEDULE_CHANNEL_ID || null,
+    adminChannelId,
+    adminScheduleChannelId: inbox(process.env.ADMIN_SCHEDULE_CHANNEL_ID || null),
+    callAdminChannelId: inbox(process.env.CALL_ADMIN_CHANNEL_ID || process.env.ADMIN_SCHEDULE_CHANNEL_ID || null),
     adminAlertRoleIds: parseCsvValue(process.env.ADMIN_ALERT_ROLE_IDS || ''),
     rosterTicketChannelId: process.env.ROSTER_TICKET_CHANNEL_ID || '1418725495545004175',
     matchAccessRoleIds: parseCsvValue(process.env.MATCH_ACCESS_ROLE_IDS || '1128907825167482900,1353921199016644700'),
@@ -134,11 +143,11 @@ export function getConfig() {
     // Empty = the built-in text: the team that didn't pick the map chooses its side; deciders are a knife round.
     vetoSidePolicy: process.env.VETO_SIDE_POLICY?.trim() || '',
     vetoAdvantageTeam: process.env.VETO_ADVANTAGE_TEAM || null,
-    vetoStaffChannelId: process.env.VETO_STAFF_CHANNEL_ID || process.env.ADMIN_SCHEDULE_CHANNEL_ID || null,
-    streamRequestChannelId: process.env.STREAM_REQUEST_CHANNEL_ID || null,
+    vetoStaffChannelId: inbox(process.env.VETO_STAFF_CHANNEL_ID || process.env.ADMIN_SCHEDULE_CHANNEL_ID || null),
+    streamRequestChannelId: inbox(process.env.STREAM_REQUEST_CHANNEL_ID || null),
     // Main stream post-cast forms: posted (and nudged) in this channel, pinging these people.
     // Defaults: #CommunityStreamRequest; Crown and BignTallMatt.
-    mainStreamFormChannelId: process.env.MAINSTREAM_FORM_CHANNEL_ID || '1558684878743150693',
+    mainStreamFormChannelId: inbox(process.env.MAINSTREAM_FORM_CHANNEL_ID || '1558684878743150693'),
     mainStreamFormUserIds: parseCsvValue(process.env.MAINSTREAM_FORM_USER_IDS || '252433882991820810,206446410042834945'),
     // Main stream matches before this moment never get the form (so old matches aren't posted at once).
     mainStreamFormSince: process.env.MAINSTREAM_FORM_SINCE || '2026-11-10T12:00:00Z',
@@ -151,7 +160,7 @@ export function getConfig() {
     // Every roster change adds rows here (made by the script the first time): Date, Team, Action,
     // Player (linked to FACEIT), Role/Spot, Requested by.
     rosterHistorySheetName: process.env.ROSTER_HISTORY_SHEET_NAME || 'Roster History',
-    rosterChangeChannelId: process.env.ROSTER_CHANGE_CHANNEL_ID || '1569823541858410507',
+    rosterChangeChannelId: inbox(process.env.ROSTER_CHANGE_CHANNEL_ID || '1569823541858410507'),
     // Twitter, FACEIT and HLTV are written as hyperlinks showing this text (the tab uses "…").
     rosterLinkLabel: process.env.ROSTER_LINK_LABEL || '…',
     rosterChangePingRoleIds: parseCsvValue(process.env.ROSTER_CHANGE_PING_ROLE_IDS || process.env.ADMIN_ALERT_ROLE_IDS || ''),
@@ -262,7 +271,7 @@ export function getConfig() {
     ticketReceiptsChannelId: process.env.TICKET_RECEIPTS_CHANNEL_ID || '1418723351073132594',
     ticketCategoryId: process.env.TICKET_CATEGORY_ID || '1128908635133706260', // the Support category
     // When a ticket opens, an alert pings Tournament Operations in this channel.
-    ticketAlertChannelId: process.env.TICKET_ALERT_CHANNEL_ID || '1570180203026849792',
+    ticketAlertChannelId: inbox(process.env.TICKET_ALERT_CHANNEL_ID || '1570180203026849792'),
     ticketAlertRoleIds: parseSnowflakeList(process.env.TICKET_ALERT_ROLE_IDS ?? tournamentOpsRoleIds.join(',')),
     // Everyone can open tickets from the panel. Set TICKETS_STAFF_ONLY=true to let only staff
     // open them (for testing a change).
@@ -273,7 +282,7 @@ export function getConfig() {
     arenaTicketRoleIds: parseSnowflakeList(process.env.ARENA_TICKET_ROLE_IDS || '1457619725390708890,1472418870705913976'),
     arenaTicketAlertChannelId: process.env.ARENA_TICKET_ALERT_CHANNEL_ID || '1570564615321026682',
     arenaTicketAlertRoleIds: parseSnowflakeList(process.env.ARENA_TICKET_ALERT_ROLE_IDS || '1474117600727535708'),
-    casterApplicationChannelId: process.env.CASTER_APPLICATION_CHANNEL_ID || '1558684878743150693',
+    casterApplicationChannelId: inbox(process.env.CASTER_APPLICATION_CHANNEL_ID || '1558684878743150693'),
     casterApplicationPingIds: parseCsvValue(process.env.CASTER_APPLICATION_PING_IDS || '206446410042834945'),
     casterApplicationSheetUrl: process.env.CASTER_APPLICATION_SHEET_URL || 'https://docs.google.com/spreadsheets/d/1rQGdrdrrbh94ZR_EL12uCqcQwHR6A4VR9SBDbjXGJZY/edit?gid=37125937#gid=37125937',
     // Optional: "live now" board channel. Empty = the Going live / End broadcast buttons are not offered.

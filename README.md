@@ -67,7 +67,35 @@ For text commands like `!schedule`, `!propose`, `!reschedule`, `!accept`, `!decl
 
 For nickname updates, the bot needs **Manage Nicknames**, and its role must be above the players it is renaming.
 
-For admin schedule alerts, set:
+### Admin inbox (`ADMIN_CHANNEL_ID`)
+
+Every admin alert goes to one channel in CROSSFIRE INTERNAL when `ADMIN_CHANNEL_ID` is set: support ticket alerts, `!admin` / `!calladmin`, roster changes, schedule approvals and schedule checks, veto staff alerts, community stream requests (and their website or DM problems), streaming applications and main stream post-cast forms. While it is set, the separate channel settings are ignored: `TICKET_ALERT_CHANNEL_ID`, `CALL_ADMIN_CHANNEL_ID`, `ROSTER_CHANGE_CHANNEL_ID`, `ADMIN_SCHEDULE_CHANNEL_ID`, `VETO_STAFF_CHANNEL_ID`, `STREAM_REQUEST_CHANNEL_ID`, `CASTER_APPLICATION_CHANNEL_ID` and `MAINSTREAM_FORM_CHANNEL_ID`. Arena tickets (`ARENA_TICKET_ALERT_CHANNEL_ID`), #request-ip (`REQUEST_IP_CHANNEL_ID`) and crew alerts keep their own channels. Leave it empty to use the separate channels.
+
+```env
+ADMIN_CHANNEL_ID=the #admin-inbox channel ID
+ADMIN_ALERT_ROLE_IDS=1474118305169019163
+```
+
+The inbox is a to-do list. Every card is short: a first line saying what it is and whether it still needs someone, one summary line, a line or two of what matters, then the ping. The details stay behind the card's links (match room, ticket, FACEIT). A card is edited while someone is on it (the ping line goes; an edit never pings) and **deleted once it is closed**. The record stays in the ticket transcripts, the match rooms and the audit log.
+
+| Card | Pings | Buttons | Cleared when |
+|---|---|---|---|
+| `🎫 Ticket` · needs an admin → claimed by @X | Tournament Ops (+ on-duty admins when live) | Claim / Take over, Open ticket | the ticket is closed |
+| `🚨 Call admin` · needs an admin → claimed by @X | Tournament Ops | Claim → Resolved, FACEIT room | Resolved |
+| `🔁 Roster change` · needs an admin | nobody (the roster ticket already pinged), or the admin who claimed the ticket | Done on FACEIT, Undo, Open team on FACEIT | Done on FACEIT or Undo |
+| `📅 Schedule` · approve and put it on FACEIT | Tournament Ops | Approve, Deny, FACEIT room | Approve or Deny (stays with **Retry sheet sync** if the Google Sheet sync failed) |
+| `📺 Stream request` · needs an admin | nobody | Approve, Deny, Stream, FACEIT room, X | decided (approved, denied, canceled, withdrawn, expired). A failed website publish keeps it with Retry / Revoke |
+| `⏰ Veto` · turn timed out | Tournament Ops | (on the veto message) | stays |
+| `📅 Schedule check` · FYI | nobody | none | stays |
+| `📺 Stream request` · FYI (caster withdrew, sheet problems, permission problems) | nobody | none | stays |
+| `🎙️ Streaming application` · FYI | BignTallMatt | none | stays |
+| `📝 Post-cast form` · FYI | Crown, BignTallMatt | none | stays |
+
+Not posted any more: the copy of every finished veto, the separate "website publish failed" notice (the stream card says it), "couldn't DM the caster" (console and audit log), and "approved time unreadable" when the bot fixed it itself (still posted if the sheet couldn't be updated). Once a roster change is marked Done on FACEIT its card is gone, so Undo is only there until then. `/cf streams action:inspect` still shows any stream request in full.
+
+`node tools/admin-inbox-sim.js` opens a local page (http://localhost:3214) showing the one #admin-inbox channel. It plays a match night of alerts and lets you click the cards as staff, so you can watch closed cards get deleted and count the Tournament Ops pings. It uses the bot's real card builders and never touches Discord.
+
+For admin schedule alerts without the admin inbox, set:
 
 ```env
 ADMIN_SCHEDULE_CHANNEL_ID=1541647371405107232
