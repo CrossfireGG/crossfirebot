@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { adminCardTag, isAdminCardTag, withAdminCardTag } from '../src/adminInbox.js';
+import {
+  adminCardTag,
+  callAdminCardText,
+  isAdminCardTag,
+  rosterCardText,
+  scheduleCardText,
+  streamCardText,
+  withAdminCardTag,
+  withoutPingLine
+} from '../src/adminInbox.js';
 import { getConfig } from '../src/config.js';
 
 test('the inbox line says what a card is and whether it still needs an admin', () => {
@@ -92,4 +101,25 @@ test('without ADMIN_CHANNEL_ID each alert keeps its own channel setting', () => 
     assert.equal(config.streamRequestChannelId, '100000000000000005');
     assert.equal(config.rosterChangeChannelId, '1569823541858410507');
   });
+});
+
+test('the short cards: one summary line, what matters, the ping last', () => {
+  assert.equal(callAdminCardText({ teamA: 'Zoro', teamB: 'Steel', stage: 'Group Stage', round: 'Round 2', group: 'Group A', matchChannelId: '555', requestedBy: '8', reason: 'Server lag', pingRoleIds: ['1'] }),
+    '**Zoro vs Steel** · Group Stage · Round 2 · Group A · <#555>\n<@8>: Server lag\n<@&1>');
+  assert.equal(rosterCardText({ teamName: 'Zoro', group: 'Group A', summary: 'Added **kai** as **Sub 1**.', requesterId: '8', ticketChannelId: '66', player: { alias: 'kai', faceit: 'https://faceit.com/p/kai' } }),
+    '**Zoro** (Group A) · Added **kai** as **Sub 1**. · by <@8> · <#66>\nNew: **kai** · https://faceit.com/p/kai', 'no ping when the ticket alert already pinged');
+  assert.match(rosterCardText({ teamName: 'Zoro', summary: 'x', requesterId: '8', sheetChange: false, pingUserIds: ['9'] }), /\n⚠️ The sheet was not changed \(admin to decide\)\.\n<@9>$/);
+  assert.equal(scheduleCardText({ teamA: 'Zoro', teamB: 'Steel', timeText: '<t:1:f>', round: 'Round 2', matchChannelId: '555', previousTimeText: 'Nov 6 9 PM', warnings: ['Outside the round window', null], proposedBy: '8', acceptedBy: '9', pingRoleIds: ['1'] }),
+    '**Zoro vs Steel** · <t:1:f> · Round 2 · <#555>\nWas: Nov 6 9 PM\n⚠️ Outside the round window\nProposed by <@8> · accepted by <@9>\n<@&1>');
+  assert.match(scheduleCardText({ teamA: 'A', teamB: 'B', timeText: 'x', setBy: '7' }), /\nSet by Tournament Ops <@7>$/);
+  const request = { matchup: 'Zoro vs Steel', requesterId: '8', streamPlatform: 'twitch', faceitLinkValid: true, status: 'pending' };
+  assert.equal(streamCardText(request, { timeText: '<t:1:f>' }), '**Zoro vs Steel** · <t:1:f> · <@8> on twitch');
+  assert.match(streamCardText({ ...request, faceitLinkValid: false, faceitValidationError: 'Room not found' }), /\n⚠️ FACEIT link not verified: Room not found$/);
+  assert.match(streamCardText({ ...request, status: 'publish_failed', lastPublishError: 'HTTP 503', publishAttempts: 3 }), /⚠️ Website: HTTP 503 \(3 tries\)/);
+});
+
+test('a claimed card drops its ping line', () => {
+  const posted = withAdminCardTag(callAdminCardText({ teamA: 'A', teamB: 'B', requestedBy: '8', reason: 'lag', pingRoleIds: ['1', '2'] }), adminCardTag('calladmin'));
+  assert.equal(withAdminCardTag(withoutPingLine(posted), adminCardTag('calladmin', { state: 'claimed', by: '9' })),
+    '🚨 **Call admin** · claimed by <@9>\n**A vs B**\n<@8>: lag', 'the line saying who asked stays');
 });

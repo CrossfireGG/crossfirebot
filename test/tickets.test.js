@@ -96,16 +96,16 @@ test('the transcript lists every message oldest first with files and embeds', ()
 });
 
 test('the Tournament Operations alert names the ticket, links it and gives the priority', () => {
-  const ticket = { number: 42, topic: 'support', channelId: '555', priority: 'urgent' };
+  const ticket = { number: 42, topic: 'support', channelId: '555', priority: 'urgent', openerId: '8', status: 'open' };
   assert.equal(ticketAlertText(ticket, { roleIds: ['1474118305169019163'] }),
-    'Hey <@&1474118305169019163>, ticket **#0042 · General Support** (<#555>) has been opened and needs help! Priority: 🔴 Urgent');
-  assert.equal(ticketAlertText({ ...ticket, priority: 'normal', channelId: null }),
-    'Hey Tournament Operations, ticket **#0042 · General Support** has been opened and needs help! Priority: 🟢 Normal');
-  assert.match(ticketAlertText({ ...ticket, claimedBy: '9' }), /\nHandled by <@9>$/, 'shows who claimed it');
-  assert.equal(ticketAlertText({ ...ticket, adminPingUserIds: ['3', '4'], claimedBy: '9' }).split('\n').slice(1).join(' | '),
-    '🔴 Live or about to start: <@3> <@4> | Handled by <@9>', 'urgent: the on-duty admins are in the alert, and stay there after a claim');
+    '**#0042 · General Support** · 🔴 Urgent · opened by <@8> · <#555>\n<@&1474118305169019163>');
+  assert.equal(ticketAlertText({ ...ticket, priority: 'normal', channelId: null, openerId: null }),
+    '**#0042 · General Support** · 🟢 Normal', 'no roles, no channel: just the summary line');
+  assert.equal(ticketAlertText({ ...ticket, adminPingUserIds: ['3', '4'] }, { roleIds: ['1'] }).split('\n').slice(1).join(' | '),
+    '🔴 Live or about to start: <@3> <@4> | <@&1>', 'urgent: the on-duty admins are pinged too');
   assert.match(ticketAlertText({ ...ticket, adminPingRoleIds: ['77'] }), /🔴 Live or about to start: <@&77>/, 'or the admin roles');
-  assert.match(ticketAlertText({ ...ticket, claimedBy: '9', status: 'closed', closedBy: '7' }), /\n🔒 Closed by <@7>$/, 'and when it closes');
+  assert.equal(ticketAlertText({ ...ticket, adminPingUserIds: ['3'], claimedBy: '9' }, { roleIds: ['1'] }),
+    '**#0042 · General Support** · 🔴 Urgent · opened by <@8> · <#555>', 'once claimed the pings go (the inbox line says who has it)');
 });
 
 test('arena tickets: kinds, labels, channel names and priority', async () => {
@@ -116,7 +116,7 @@ test('arena tickets: kinds, labels, channel names and priority', async () => {
   assert.equal(tickets.ticketTopicLabel({ topic: 'support' }), 'General Support');
   assert.equal(tickets.ticketChannelName('arena', 7, 'Zoro', 'arena-report'), 'arena-report-0007-zoro');
   assert.match(tickets.buildTicketHeader({ number: 7, topic: 'arena', arenaKind: 'live', openerId: 'u', priority: 'urgent', answers: [] }).title, /Arena · Live game problem/);
-  assert.match(tickets.ticketAlertText({ number: 7, topic: 'arena', arenaKind: 'live', priority: 'urgent', status: 'open' }, { roleIds: ['r1', 'r2'] }), /<@&r1> <@&r2>.*Arena · Live game problem[\s\S]*Live game/);
+  assert.match(tickets.ticketAlertText({ number: 7, topic: 'arena', arenaKind: 'live', priority: 'urgent', status: 'open' }, { roleIds: ['r1', 'r2'] }), /Arena · Live game problem[\s\S]*Live game: please jump in now\.\n<@&r1> <@&r2>$/);
 
   assert.equal(tickets.arenaTicketPriority({ kind: 'live' }).priority, 'urgent');
   assert.equal(tickets.arenaTicketPriority({ kind: 'live', faceitStatus: 'ONGOING' }).priority, 'urgent');

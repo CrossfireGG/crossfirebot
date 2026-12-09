@@ -152,16 +152,23 @@ export function ticketNumberText(number) {
 
 // The alert posted for Tournament Operations when a ticket opens:
 // "Hey @Tournament Operations, ticket #0042 · General Support (#support-0042-crown) has been opened and needs help! Priority: 🔴 Urgent"
+// The alert's text under its inbox line: "**#0042 · General Support** · 🟢 Normal · opened by @x ·
+// #ticket". While nobody has claimed it, the urgent line and the ping stay; once claimed, the inbox
+// line says who has it and the pings go.
 export function ticketAlertText(ticket, { roleIds = [] } = {}) {
-  const who = roleIds.length ? roleIds.map((id) => `<@&${id}>`).join(' ') : 'Tournament Operations';
   const name = `${ticketNumberText(ticket.number)} · ${ticketTopicLabel(ticket)}`;
-  const link = ticket.channelId ? ` (<#${ticket.channelId}>)` : '';
-  const lines = [`Hey ${who}, ticket **${name}**${link} has been opened and needs help! Priority: ${priorityText(ticket.priority)}`];
-  const admins = [...(ticket.adminPingUserIds || []).map((id) => `<@${id}>`), ...(ticket.adminPingRoleIds || []).map((id) => `<@&${id}>`)];
-  if (admins.length) lines.push(`🔴 Live or about to start: ${admins.join(' ')}`);
-  else if (ticket.topic === 'arena' && ticket.priority === 'urgent') lines.push('🔴 Live game: please jump in now.');
-  if (ticket.status === 'closed') lines.push(`🔒 Closed by <@${ticket.closedBy}>`);
-  else if (ticket.claimedBy) lines.push(`Handled by <@${ticket.claimedBy}>`);
+  const lines = [[
+    `**${name}**`,
+    priorityText(ticket.priority),
+    ticket.openerId ? `opened by <@${ticket.openerId}>` : null,
+    ticket.channelId ? `<#${ticket.channelId}>` : null
+  ].filter(Boolean).join(' · ')];
+  if ((ticket.status || 'open') === 'open' && !ticket.claimedBy) {
+    const admins = [...(ticket.adminPingUserIds || []).map((id) => `<@${id}>`), ...(ticket.adminPingRoleIds || []).map((id) => `<@&${id}>`)];
+    if (admins.length) lines.push(`🔴 Live or about to start: ${admins.join(' ')}`);
+    else if (ticket.topic === 'arena' && ticket.priority === 'urgent') lines.push('🔴 Live game: please jump in now.');
+    if (roleIds.length) lines.push(roleIds.map((id) => `<@&${id}>`).join(' '));
+  }
   return lines.join('\n');
 }
 

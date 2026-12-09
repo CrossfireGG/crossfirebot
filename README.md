@@ -76,18 +76,24 @@ ADMIN_CHANNEL_ID=the #admin-inbox channel ID
 ADMIN_ALERT_ROLE_IDS=1474118305169019163
 ```
 
-Every alert starts with one line saying what it is and whether it still needs someone, edited as it is handled (an edit never pings):
+The inbox is a to-do list. Every card is short: a first line saying what it is and whether it still needs someone, one summary line, a line or two of what matters, then the ping. The details stay behind the card's links (match room, ticket, FACEIT). A card is edited while someone is on it (the ping line goes; an edit never pings) and **deleted once it is closed**. The record stays in the ticket transcripts, the match rooms and the audit log.
 
-- `🎫 **Ticket** · needs an admin`, then `claimed by @X`, then `✅ … closed by @X`
-- `🚨 **Call admin** · needs an admin`, then `✅ … claimed by @X` (the card turns green and gets a Claimed by field)
-- `🔁 **Roster change** · needs an admin`, then `✅ … done on FACEIT by @X` (or `undone by @X`)
-- `📅 **Schedule** · needs an admin`, then `✅ … approved by @X` / `denied by @X`. The card's title and colour change and the Approve / Deny buttons go. If the Google Sheet sync failed, a **Retry sheet sync** button stays.
-- `📺 **Stream request** · needs an admin`, then `✅ … approved by @X` (or denied, canceled, withdrawn by the caster, …)
-- Nothing to do: `📅 **Schedule check** · FYI`, `⏰ **Veto** · turn timed out` / `finished`, `🎙️ **Streaming application** · FYI`, `📝 **Post-cast form** · FYI`
+| Card | Pings | Buttons | Cleared when |
+|---|---|---|---|
+| `🎫 Ticket` · needs an admin → claimed by @X | Tournament Ops (+ on-duty admins when live) | Claim / Take over, Open ticket | the ticket is closed |
+| `🚨 Call admin` · needs an admin → claimed by @X | Tournament Ops | Claim → Resolved, FACEIT room | Resolved |
+| `🔁 Roster change` · needs an admin | nobody (the roster ticket already pinged), or the admin who claimed the ticket | Done on FACEIT, Undo, Open team on FACEIT | Done on FACEIT or Undo |
+| `📅 Schedule` · approve and put it on FACEIT | Tournament Ops | Approve, Deny, FACEIT room | Approve or Deny (stays with **Retry sheet sync** if the Google Sheet sync failed) |
+| `📺 Stream request` · needs an admin | nobody | Approve, Deny, Stream, FACEIT room, X | decided (approved, denied, canceled, withdrawn, expired). A failed website publish keeps it with Retry / Revoke |
+| `⏰ Veto` · turn timed out | Tournament Ops | (on the veto message) | stays |
+| `📅 Schedule check` · FYI | nobody | none | stays |
+| `📺 Stream request` · FYI (caster withdrew, sheet problems, permission problems) | nobody | none | stays |
+| `🎙️ Streaming application` · FYI | BignTallMatt | none | stays |
+| `📝 Post-cast form` · FYI | Crown, BignTallMatt | none | stays |
 
-A roster change no longer pings Tournament Operations a second time: the roster ticket's alert already did when it opened. A claimed ticket's roster change still pings the admin handling it.
+Not posted any more: the copy of every finished veto, the separate "website publish failed" notice (the stream card says it), "couldn't DM the caster" (console and audit log), and "approved time unreadable" when the bot fixed it itself (still posted if the sheet couldn't be updated). Once a roster change is marked Done on FACEIT its card is gone, so Undo is only there until then. `/cf streams action:inspect` still shows any stream request in full.
 
-`node tools/admin-inbox-sim.js` opens a local page (http://localhost:3214) showing these alerts before (five channels) and with `ADMIN_CHANNEL_ID` (one #admin-inbox). It plays a match night of alerts and lets you click the cards as staff. It uses the bot's real inbox line, ticket alert, roster post, application card and stream text, and never touches Discord.
+`node tools/admin-inbox-sim.js` opens a local page (http://localhost:3214) showing the one #admin-inbox channel. It plays a match night of alerts and lets you click the cards as staff, so you can watch closed cards get deleted and count the Tournament Ops pings. It uses the bot's real card builders and never touches Discord.
 
 For admin schedule alerts without the admin inbox, set:
 

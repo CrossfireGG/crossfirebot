@@ -574,7 +574,6 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
   // The finished veto: staff channel, both teams in the match room, and (main stream matches)
   // the production crew on the Schedule post. The caster prep pack picks it up by itself.
   async function announceVetoResult(veto, stored) {
-    await notifyStaffVetoComplete(veto, stored).catch(() => null);
     const result = vetoFinalLines(veto).join('\n');
     const roleIds = vetoTeamRoleIds(stored);
     const room = veto.channelId ? await client.channels.fetch(veto.channelId).catch(() => null) : null;
@@ -733,13 +732,6 @@ export function createVetoBot({ client, config, faceit, deps, vetoPublisher = nu
       ...vetoServerLines(veto),
       ...vetoFinalLines(veto)
     ].filter(Boolean).join('\n'));
-  }
-
-  async function notifyStaffVetoComplete(veto, stored) {
-    const channelId = config.vetoStaffChannelId;
-    const channel = channelId ? await client.channels.fetch(channelId).catch(() => null) : null;
-    if (!channel?.isTextBased?.()) return;
-    await channel.send({ content: adminCardTag('veto', { state: 'info', text: 'finished' }), embeds: vetoMessagePayload(veto, stored).embeds, allowedMentions: { parse: [] } });
   }
 
   // The veto can't start (seeds, map pool or Grand Final advantage team missing): say so once.
