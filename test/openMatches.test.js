@@ -132,3 +132,15 @@ test('the channel post can use its own footer', async () => {
   const view = buildOpenMatchesView(selectOpenMatches(data, { now: NOW }), { now: NOW, footer: UPCOMING_POST_FOOTER });
   assert.equal(view.embeds.at(-1).footer, 'Times are in your local time. Use /request open to request a match.');
 });
+
+test('the daily post skips the caster ping only when every match tonight is on the main stream', async () => {
+  const { tonightAllOnMainStream } = await import('../src/streamRequest.js');
+  const tonight = (mainStream) => ({ startIso: '2026-11-06T01:00:00.000Z', mainStream });
+  const tomorrow = (mainStream) => ({ startIso: '2026-11-07T01:00:00.000Z', mainStream });
+  assert.equal(tonightAllOnMainStream([tonight(true), tonight(true)], NOW), true);
+  assert.equal(tonightAllOnMainStream([tonight(true), tomorrow(false)], NOW), true, 'later days do not bring the ping back');
+  assert.equal(tonightAllOnMainStream([tonight(true), tonight(false)], NOW), false, 'one match off the main stream: ping');
+  assert.equal(tonightAllOnMainStream([tomorrow(true)], NOW), false, 'no matches tonight: ping as before');
+  assert.equal(tonightAllOnMainStream([], NOW), false);
+  assert.equal(tonightAllOnMainStream(selectOpenMatches(data, { now: NOW }), NOW), false);
+});

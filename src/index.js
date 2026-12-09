@@ -229,6 +229,7 @@ import {
   mainStreamPickerOptions,
   buildOpenMatchesView,
   openMatchesDigestDue,
+  tonightAllOnMainStream,
   UPCOMING_POST_FOOTER,
   MAINSTREAM_FORMS_ID,
   groupMainStreamDays,
@@ -3894,7 +3895,7 @@ function buildOpenMatchesPayload(open, { content = '**Upcoming Matches**', withB
 
 // Posts the open matches list in the community caster channel once a day at OPEN_MATCHES_POST_TIME
 // (Eastern), pinging COMMUNITY_CASTER_ROLE_ID. Nothing is posted (and nobody pinged) on a day with
-// no upcoming matches.
+// no upcoming matches. When every match tonight is on the main stream it posts without the ping.
 async function postOpenMatchesDigest(now = Date.now()) {
   if (!config.openMatchesChannelId) return;
   const last = await getOpenMatchesDigest();
@@ -3913,9 +3914,11 @@ async function postOpenMatchesDigest(now = Date.now()) {
     return;
   }
   const roleId = config.communityCasterRoleId;
-  const message = await sendUpcomingMatchesPost(channel, open, { ping: true });
+  // Every match tonight is on the main stream: still post the list, but don't ping the casters.
+  const ping = !tonightAllOnMainStream(open, now);
+  const message = await sendUpcomingMatchesPost(channel, open, { ping });
   await saveOpenMatchesDigest({ messageId: message?.id || null, channelId: channel.id, count: open.length, postedAt: message ? new Date().toISOString() : null });
-  await appendAuditLog({ type: 'open_matches_digest_posted', dateKey, channelId: channel.id, messageId: message?.id || null, count: open.length, pinged: Boolean(roleId && message) });
+  await appendAuditLog({ type: 'open_matches_digest_posted', dateKey, channelId: channel.id, messageId: message?.id || null, count: open.length, pinged: Boolean(ping && roleId && message) });
 }
 
 // Sends the Upcoming Matches post, optionally pinging the Community Caster role. Returns the
@@ -3951,7 +3954,7 @@ async function handlePostUpcomingMatches(interaction) {
   }
   buttons.push(new ButtonBuilder().setCustomId('upcoming_post:quiet').setLabel('Post without ping').setEmoji('📋').setStyle(ButtonStyle.Secondary));
   await interaction.reply({
-    content: `Post the Upcoming Matches list (${open.length} match${open.length === 1 ? '' : 'es'}) in <#${channelId}>?`,
+    content: `Post the Upcoming Matches list (${open.length} match${open.length === 1 ? '' : 'es'}) in <#${channelId}>?${tonightAllOnMainStream(open) ? '\n📺 Every match tonight is on the main stream, so casters have nothing to take tonight.' : ''}`,
     components: [new ActionRowBuilder().addComponents(buttons)],
     ephemeral: true
   });

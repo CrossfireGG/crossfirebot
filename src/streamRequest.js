@@ -1066,6 +1066,14 @@ export function openMatchesDigestDue(now = Date.now(), { time = '17:00', lastDat
   return dateKey === lastDateKey ? null : dateKey;
 }
 
+// True when there are matches tonight (today, Eastern) and every one of them is on the main
+// stream, so community casters have nothing to take tonight and the daily post doesn't ping them.
+export function tonightAllOnMainStream(entries = [], now = Date.now()) {
+  const todayKey = easternDateKey(new Date(now));
+  const tonight = (entries || []).filter((entry) => easternDateKey(new Date(entry.startIso)) === todayKey);
+  return tonight.length > 0 && tonight.every((entry) => entry.mainStream);
+}
+
 const UPCOMING_EMBED_BUDGET = 5400;
 const UPCOMING_EMBED_MAX = 4000;
 const TONIGHT_COLOR = 0xe67e22;
