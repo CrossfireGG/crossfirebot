@@ -103,6 +103,8 @@ CROSSFIRE INTERNAL decides who is staff. Give or take one of these roles there a
 
 | INTERNAL | Community |
 |---|---|
+| Leadership | Leadership |
+| Director | Director |
 | Production | Production Team |
 | Tournament Operations | League Admins |
 | Head Admin | Head Admins |

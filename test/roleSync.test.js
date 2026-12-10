@@ -51,13 +51,13 @@ test('the built-in pairs copy INTERNAL staff roles to COMMUNITY, one way', () =>
   delete process.env.ROLE_SYNC_PAIRS;
   try {
     const config = getConfig();
-    assert.equal(config.roleSyncPairs.length, 4);
+    assert.equal(config.roleSyncPairs.length, 6);
     assert.ok(config.roleSyncPairs.every((pair) => pair.source.guildId === INTERNAL && pair.target.guildId === COMMUNITY));
-    assert.deepEqual(config.roleSyncPairs.map((pair) => pair.target.roleId), [PROD_TEAM, LEAGUE_ADMINS, '1476982872371105957', '1409219031025713245']);
+    assert.deepEqual(config.roleSyncPairs.map((pair) => pair.target.roleId), ['1580618707347185714', '1128907811489845308', PROD_TEAM, LEAGUE_ADMINS, '1476982872371105957', '1409219031025713245']);
   } finally {
     if (saved === undefined) delete process.env.ROLE_SYNC_PAIRS; else process.env.ROLE_SYNC_PAIRS = saved;
   }
-  assert.equal(DEFAULT_ROLE_SYNC_PAIRS.split(';').length, 4);
+  assert.equal(DEFAULT_ROLE_SYNC_PAIRS.split(';').length, 6);
 });
 
 test('a role change in INTERNAL becomes a change in COMMUNITY; COMMUNITY changes go nowhere', () => {
