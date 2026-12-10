@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { DEFAULT_ROLE_SYNC_PAIRS } from './roleSync.js';
 
 const required = [
   'DISCORD_TOKEN',
@@ -99,10 +100,8 @@ export function getConfig() {
       ].filter(Boolean).join(',')),
       ...tournamentOpsRoleIds
     ])],
-    roleSyncPairs: parseRoleSyncPairs(
-      process.env.ROLE_SYNC_PAIRS ||
-      '1128905368018354277:1128907940720562296=1473173377005912074:1474117290600562920'
-    ),
+    // Staff roles copied from INTERNAL to COMMUNITY (src/roleSync.js); source=target, one way.
+    roleSyncPairs: parseRoleSyncPairs(process.env.ROLE_SYNC_PAIRS || DEFAULT_ROLE_SYNC_PAIRS),
     teamRoleIds: parseTeamRoleIds(process.env.TEAM_ROLE_IDS || ''),
     matchChannelIds: parseMatchChannelIds(process.env.MATCH_CHANNEL_IDS || ''),
     roundCategoryIds: parseRoundCategoryIds(process.env.ROUND_CATEGORY_IDS || ''),
@@ -414,9 +413,9 @@ function parseRoleSyncPairs(value) {
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => {
-      const [left, right] = entry.split('=').map((part) => parseRoleSyncSide(part));
-      if (!left || !right) return null;
-      return { left, right };
+      const [source, target] = entry.split('=').map((part) => parseRoleSyncSide(part));
+      if (!source || !target) return null;
+      return { source, target };
     })
     .filter(Boolean);
 }

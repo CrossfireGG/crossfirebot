@@ -25,6 +25,7 @@ import { commands } from './commands.js';
 import { getConfig } from './config.js';
 import { createArena } from './arena.js';
 import { createVoiceRooms } from './voiceRooms.js';
+import { createRoleSync } from './roleSync.js';
 import { createArenaHub } from './arenaHub.js';
 import { createArenaPolls } from './arenaPolls.js';
 import { createPicks } from './picks.js';
@@ -522,6 +523,8 @@ const arena = createArena({
 });
 // React-for-roles messages (src/reactionRoles.js): Crossfire Arena and Game Ping.
 const reactionRoles = createReactionRoles({ client, roles: config.arenaReactionRoles });
+// Staff roles copied from INTERNAL to COMMUNITY (src/roleSync.js, ROLE_SYNC_PAIRS).
+const roleSync = createRoleSync({ client, pairs: config.roleSyncPairs });
 // Join To Create personal voice channels (src/voiceRooms.js).
 const voiceRooms = createVoiceRooms({ client, config, isAdminStaff: (member) => isAdminStaff(member) });
 // The playoff map veto in the match rooms (src/veto.js).
@@ -553,6 +556,10 @@ const registration = createRegistration({ client, config, faceit, scheduleSheet,
 // A registered player who joins the server later is linked to their roster and gets their roles.
 client.on(Events.GuildMemberAdd, (member) => {
   registration.memberJoined(member).catch((error) => console.error('[Registration] memberJoined failed:', error?.message || error));
+  roleSync.memberJoined(member).catch((error) => console.error('[Role sync] memberJoined failed:', error?.message || error));
+});
+client.on(Events.GuildMemberRemove, (member) => {
+  roleSync.memberLeft(member).catch((error) => console.error('[Role sync] memberLeft failed:', error?.message || error));
 });
 
 // How many playoff games are finished on FACEIT. The picks leaderboard is checked when this
@@ -633,6 +640,8 @@ client.once(Events.ClientReady, async () => {
   picks.start().catch((error) => console.error('Bracket picks start failed:', error));
   // The Register panel's button turns on at its opening time and off after the close date.
   registration.start();
+  // Also loads both servers' members, so live role changes are seen for everyone.
+  roleSync.catchUp().catch((error) => console.error('[Role sync] catch-up failed:', error?.message || error));
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -1713,7 +1722,7 @@ client.on(Events.MessageCreate, async (message) => {
 
 client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
   try {
-    await syncMirroredRoles(oldMember, newMember);
+    await roleSync.memberUpdated(oldMember, newMember);
   } catch (error) {
     console.error('Role sync failed:', error);
   }
@@ -1835,35 +1844,6 @@ async function registerCommands() {
     } catch (error) {
       console.error(`Could not register slash commands for guild ${guildId}:`, error);
     }
-  }
-}
-
-async function syncMirroredRoles(oldMember, newMember) {
-  for (const pair of config.roleSyncPairs) {
-    await syncMirroredRoleSide(oldMember, newMember, pair.left, pair.right);
-    await syncMirroredRoleSide(oldMember, newMember, pair.right, pair.left);
-  }
-}
-
-async function syncMirroredRoleSide(oldMember, newMember, source, target) {
-  if (newMember.guild.id !== source.guildId) return;
-
-  const hadRole = oldMember.roles.cache.has(source.roleId);
-  const hasRole = newMember.roles.cache.has(source.roleId);
-  if (hadRole === hasRole) return;
-
-  const targetGuild = await client.guilds.fetch(target.guildId).catch(() => null);
-  if (!targetGuild) return;
-
-  const targetMember = await targetGuild.members.fetch(newMember.id).catch(() => null);
-  if (!targetMember) return;
-
-  const targetHasRole = targetMember.roles.cache.has(target.roleId);
-  if (hasRole && !targetHasRole) {
-    await targetMember.roles.add(target.roleId, 'Mirrored Production role from linked server');
-  }
-  if (!hasRole && targetHasRole) {
-    await targetMember.roles.remove(target.roleId, 'Mirrored Production role from linked server');
   }
 }
 

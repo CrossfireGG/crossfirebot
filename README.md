@@ -97,6 +97,19 @@ Not posted any more: the copy of every finished veto, the separate "website publ
 
 `node tools/admin-inbox-sim.js` opens a local page (http://localhost:3214) showing the one #admin-inbox channel. It plays a match night of alerts and lets you click the cards as staff, so you can watch closed cards get deleted and count the Tournament Ops pings. It uses the bot's real card builders and never touches Discord.
 
+### Staff role sync (INTERNAL → community)
+
+CROSSFIRE INTERNAL decides who is staff. Give or take one of these roles there and the bot gives or takes the matching role in the community server. Leaving INTERNAL takes the community role too. Changes made in the community server are not copied back.
+
+| INTERNAL | Community |
+|---|---|
+| Production | Production Team |
+| Tournament Operations | League Admins |
+| Head Admin | Head Admins |
+| Media Team | Media Team |
+
+When the bot starts it catches up: everyone with one of these roles in INTERNAL gets the community role if they are missing it. The catch-up only adds. Someone given a community role by hand (an owner, a director) keeps it. Anyone who joins the community server later gets their roles when they join. Community `Staff` is not synced. The pairs are matched by role ID, so renaming a role changes nothing. To use other pairs, set `ROLE_SYNC_PAIRS=internal_guild:role=community_guild:role;...`. Leave it unset for the pairs above.
+
 For admin schedule alerts without the admin inbox, set:
 
 ```env
