@@ -264,7 +264,29 @@ test('uses FACEIT group 2 for lower bracket round 5 before schedule fallback', a
   assert.equal(match.round, 'Lower Bracket - Round 5');
 });
 
-test('uses FACEIT group 1 for upper bracket when schedule windows overlap', async (context) => {
+test('uses FACEIT group 3 for the grand final instead of upper bracket round 1', async (context) => {
+  context.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    match_id: 'grand-final',
+    status: 'SCHEDULED',
+    round: 1,
+    group: 3,
+    teams: {
+      faction1: { name: 'Team One' },
+      faction2: { name: 'Team Two' }
+    }
+  }), { status: 200 }));
+
+  const match = await new FaceitClient('api-key', []).getMatch('grand-final', {
+    type: 'championship',
+    id: 'playoffs',
+    name: 'CROSSFIRE Season 7 - Playoffs'
+  });
+
+  assert.equal(match.categoryName, 'Grand Final (BO5)');
+  assert.equal(match.round, 'Grand Final (BO5)');
+});
+
+test('uses FACEIT group 1 for upper bracket when schedule windows overlap',async (context) => {
   context.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
     match_id: 'upper-round-4',
     status: 'SCHEDULED',

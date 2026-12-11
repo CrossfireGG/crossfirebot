@@ -473,6 +473,9 @@ function bracketRoundName(value, raw = {}, source = {}) {
   if (sourceText.includes('playoff')) {
     // FACEIT's championship payload uses group 1 for the upper bracket and
     // group 2 for the lower bracket, even when it omits every bracket label.
+    // The Grand Final sits in its own group after those two, restarting at round 1.
+    if (!bracket && Number(raw.group) >= 3) return 'Grand Final (BO5)';
+
     const effectiveBracket = bracket || inferPlayoffBracketFromGroup(raw) || inferPlayoffBracketFromSchedule(round, raw);
     if (effectiveBracket === 'losers') {
       const losersNames = {
