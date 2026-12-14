@@ -322,7 +322,11 @@ import {
   parseDayKey,
   peopleMissingWeek,
   rankCrewForRole,
+  recordAvailabilityDays,
   sheetSlotFor,
+  tallyAvailabilityDays,
+  formatAvailabilityTable,
+  availabilityTallyCsv,
   weekdayIndex,
   weekKeys
 } from './availability.js';
@@ -653,7 +657,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (cfSubcommand === 'mainstream') await handleMainStreamAutocomplete(interaction);
       else if (cfSubcommand === 'crewlink') await handleCrewLinkAutocomplete(interaction);
       else if (cfSubcommand === 'crewrole') await handleCrewRoleAutocomplete(interaction);
-      else if (cfSubcommand === 'crewstats') await handleSeasonAutocomplete(interaction);
+      else if (cfSubcommand === 'crewstats' || cfSubcommand === 'availstats') await handleSeasonAutocomplete(interaction);
       else if (interaction.commandName === 'cf') await handleSeasonAutocomplete(interaction);
       return;
     }
@@ -755,7 +759,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       const streamStaffCommand = interaction.commandName === 'cf'
-        && ['streams', 'forms', 'upcoming', 'mainstream', 'whosfree', 'crewlink', 'crewrole', 'crewstats', 'crewimport', 'prep'].includes(interaction.options.getSubcommand(false));
+        && ['streams', 'forms', 'upcoming', 'mainstream', 'whosfree', 'crewlink', 'crewrole', 'crewstats', 'availstats', 'crewimport', 'prep'].includes(interaction.options.getSubcommand(false));
       const prodCommand = interaction.commandName === 'cf' && interaction.options.getSubcommand(false) === 'prep' && hasProdRole(interaction.member);
       const allowed = prodCommand || (streamStaffCommand ? canManageStreamRequests(interaction.member) : canUseBotAdminCommand(interaction.member));
       if (!allowed) {
@@ -1044,6 +1048,10 @@ async function handleAdminCommand(interaction) {
     }
     if (subcommand === 'crewstats') {
       await handleCrewStatsCommand(interaction);
+      return;
+    }
+    if (subcommand === 'availstats') {
+      await handleAvailStatsCommand(interaction);
       return;
     }
     if (subcommand === 'prep') {
@@ -10519,6 +10527,7 @@ async function syncCrewAvailability(now = Date.now(), { force = false } = {}) {
     const resolved = await resolveCrewDiscordIds(data.people, stored, now);
     await updateCrewAvailability((state) => {
       state.data = data;
+      state.dayLog = recordAvailabilityDays(state.dayLog, data, easternParts(now).dateKey);
       state.resolved = resolved;
       state.syncedAt = new Date(now).toISOString();
       state.error = null;
@@ -11322,6 +11331,51 @@ async function handleCrewStatsCommand(interaction) {
     .setColor(0x4a86e8)
     .setFooter({ text: `Use user: for one person's full season.${importNote}`.slice(0, 2048) });
   await interaction.editReply({ embeds: [embed] });
+}
+
+// Days each staff member marked green, yellow or red on the staff schedule, or left blank.
+// Counts days up to today; see recordAvailabilityDays for how days are saved.
+async function handleAvailStatsCommand(interaction) {
+  await interaction.deferReply({ ephemeral: true });
+  await refreshSeasonCache();
+  const ref = interaction.options.getString('season');
+  const season = ref ? findSeasonByRef(seasonCache, ref) : statsSeason();
+  if (ref && !season) {
+    await interaction.editReply(`No season called "${ref}".`);
+    return;
+  }
+  const todayKey = easternParts(Date.now()).dateKey;
+  const stored = await getCrewAvailability();
+  const tally = tallyAvailabilityDays(stored.dayLog, {
+    inRange: (dateKey) => dateKey <= todayKey && (!season || seasonContains(season, dateKey))
+  });
+  if (!tally.people.length) {
+    await interaction.editReply('No staff schedule days have been saved for this yet. The bot saves each day from the sheet as it syncs, starting from the day this feature went live.');
+    return;
+  }
+  const dayLabel = (dateKey) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(new Date(`${dateKey}T12:00:00Z`));
+  const lines = formatAvailabilityTable(tally.people);
+  const shown = [];
+  let length = 0;
+  for (const line of lines) {
+    if (length + line.length + 1 > 3800) break;
+    shown.push(line);
+    length += line.length + 1;
+  }
+  const embed = new EmbedBuilder()
+    .setTitle(`${season ? season.name : 'All saved days'} · Staff availability`)
+    .setDescription([
+      `${tally.dayCount} day(s) on the sheet, ${dayLabel(tally.firstDay)} to ${dayLabel(tally.lastDay)}. Avail = green + yellow; Blank = not filled in.`,
+      `\`\`\`\n${shown.join('\n')}\n\`\`\``,
+      shown.length < lines.length ? `${lines.length - shown.length} more in the attached file.` : null
+    ].filter(Boolean).join('\n'))
+    .setColor(0x4a86e8)
+    .setFooter({ text: 'Counts only days a person was on the sheet. Each day keeps the colour it had at the end of that day.' });
+  const fileName = `staff-availability-${(season?.name || 'all').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.csv`;
+  await interaction.editReply({
+    embeds: [embed],
+    files: [{ attachment: Buffer.from(availabilityTallyCsv(tally.people), 'utf8'), name: fileName }]
+  });
 }
 
 // Plain-text names in a post: a linked staff schedule name, else a Discord member with that name.

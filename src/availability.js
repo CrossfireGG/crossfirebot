@@ -75,6 +75,7 @@ const ALL_DAY = [0, DAY_MINUTES + 4 * 60];
 
 const STATUS_LEGEND = [
   [/^(cant|can't|cannot|can not) work/, 'busy'],
+  [/^want to work/, 'free'],
   [/^can work/, 'free'],
   [/^could work/, 'maybe'],
   [/^free for (a )?partial/, 'partial']
@@ -179,6 +180,29 @@ export function readLegend(values = [], backgrounds = []) {
     if (role) roles.push({ color: String(color).toLowerCase(), roles: role[1] });
   }));
   return { statuses, roles };
+}
+
+// The colour a day cell is painted, for the season tally: 'g' green, 'y' yellow, 'r' red, null
+// uncoloured. The hue decides when it's clearly green/yellow/red (the tabs' legends word these
+// differently: "Can Work" is green on one tab and yellow on another); any other colour falls back to
+// its legend entry, with partial-day colours counted as yellow.
+export function tallyColor(color, legend = { statuses: [] }) {
+  if (isBlankColor(color)) return null;
+  const [r, g, b] = parseHex(color).map((channel) => channel / 255);
+  const max = Math.max(r, g, b);
+  const delta = max - Math.min(r, g, b);
+  if (delta >= 0.06) {
+    let hue;
+    if (max === r) hue = ((g - b) / delta) % 6;
+    else if (max === g) hue = (b - r) / delta + 2;
+    else hue = (r - g) / delta + 4;
+    hue = (hue * 60 + 360) % 360;
+    if (hue >= 70 && hue <= 170) return 'g';
+    if (hue >= 38 && hue < 70) return 'y';
+    if (hue < 15 || hue >= 345) return 'r';
+  }
+  const status = nearestLegend(color, legend.statuses || [])?.status;
+  return { free: 'g', maybe: 'y', partial: 'y', busy: 'r' }[status] || null;
 }
 
 function cellStatusColor(color, legend) {
@@ -343,7 +367,14 @@ export function parseCellTimes(rawText) {
 // One day cell -> what the bot stores: { s: state, w?: windows, b?: busy windows, ls?: latest start, t?: text }
 //   s: 'empty' (not filled in), 'free', 'maybe', 'busy', 'windows' (free only in w / up to ls),
 //      'busyDuring' (busy in b, otherwise base)
+//   c: the cell's colour for the season tally ('g' / 'y' / 'r'), when it is coloured.
 export function parseAvailabilityCell(text, background, legend = { statuses: [], roles: [] }) {
+  const cell = readAvailabilityCell(text, background, legend);
+  const c = cell.s === 'empty' ? null : tallyColor(background, legend);
+  return c ? { ...cell, c } : cell;
+}
+
+function readAvailabilityCell(text, background, legend) {
   const value = String(text || '').trim();
   const color = cellStatusColor(background, legend);
   const note = value ? value.slice(0, 60) : undefined;
@@ -548,4 +579,70 @@ export function peopleMissingWeek(parsed, mondayKey) {
     (person.tabs || []).some((tab) => tabsWithWeek.has(tab))
     && !keys.some((key) => person.days?.[key] && person.days[key].s !== 'empty'));
   return { people, missingTabs };
+}
+
+// ---------- season tally ----------
+// The sheet only shows a week or two at a time, so each sync saves everyone's colour for every day
+// from today on. Days before today keep whatever was last seen, so the tally holds the answer each
+// person had on the day itself. Stored as { days: { dateKey: { personKey: code } }, names }.
+//   code: 'g' green, 'y' yellow, 'r' red, 'b' blank (not filled in)
+
+export const TALLY_CODES = ['g', 'y', 'r', 'b'];
+
+// One parsed day cell -> its tally code. A cell with text but no colour counts by what the text
+// says: free all day = green, busy = red, anything else (a time window, "maybe") = yellow.
+export function dayTallyCode(cell) {
+  if (!cell || cell.s === 'empty') return 'b';
+  if (cell.c) return cell.c;
+  if (cell.s === 'free') return 'g';
+  if (cell.s === 'busy') return 'r';
+  return 'y';
+}
+
+export function recordAvailabilityDays(log, parsed, todayKey) {
+  const days = { ...(log?.days || {}) };
+  const names = { ...(log?.names || {}) };
+  for (const person of parsed?.people || []) {
+    for (const [dateKey, cell] of Object.entries(person.days || {})) {
+      if (dateKey < todayKey) continue;
+      days[dateKey] = { ...(days[dateKey] || {}), [person.key]: dayTallyCode(cell) };
+      names[person.key] = person.name;
+    }
+  }
+  return { days, names };
+}
+
+// Per person: days green, yellow, red and blank among the logged days `inRange(dateKey)` accepts.
+// Most days available (green + yellow) first.
+export function tallyAvailabilityDays(log, { inRange = () => true } = {}) {
+  const rows = new Map();
+  const dayKeys = Object.keys(log?.days || {}).filter(inRange).sort();
+  for (const dateKey of dayKeys) {
+    for (const [key, code] of Object.entries(log.days[dateKey])) {
+      if (!TALLY_CODES.includes(code)) continue;
+      const row = rows.get(key) || { key, name: log.names?.[key] || key, g: 0, y: 0, r: 0, b: 0 };
+      row[code] += 1;
+      rows.set(key, row);
+    }
+  }
+  const people = [...rows.values()]
+    .map((row) => ({ ...row, available: row.g + row.y, total: row.g + row.y + row.r + row.b }))
+    .sort((a, b) => b.available - a.available || a.b - b.b || a.name.localeCompare(b.name));
+  return { firstDay: dayKeys[0] || null, lastDay: dayKeys[dayKeys.length - 1] || null, dayCount: dayKeys.length, people };
+}
+
+// Fixed-width table for a Discord code block.
+export function formatAvailabilityTable(people) {
+  const width = Math.min(20, Math.max(4, ...people.map((row) => row.name.length)));
+  const cell = (value, size) => String(value).padStart(size);
+  const header = `${'Name'.padEnd(width)} ${cell('Avail', 5)} ${cell('Green', 5)} ${cell('Yellow', 6)} ${cell('Red', 4)} ${cell('Blank', 5)}`;
+  return [header, ...people.map((row) => `${row.name.slice(0, width).padEnd(width)} ${cell(row.available, 5)} ${cell(row.g, 5)} ${cell(row.y, 6)} ${cell(row.r, 4)} ${cell(row.b, 5)}`)];
+}
+
+export function availabilityTallyCsv(people) {
+  const quote = (value) => (/[",\n]/.test(String(value)) ? `"${String(value).replace(/"/g, '""')}"` : String(value));
+  return [
+    'Name,Available (green + yellow),Green,Yellow,Red (busy),Not filled in,Days on sheet',
+    ...people.map((row) => [row.name, row.available, row.g, row.y, row.r, row.b, row.total].map(quote).join(','))
+  ].join('\n');
 }

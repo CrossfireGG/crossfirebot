@@ -281,6 +281,12 @@ export const commands = [
     )
     .addSubcommand((subcommand) =>
       subcommand
+        .setName('availstats')
+        .setDescription('Season counts from the staff schedule: days each person marked green, yellow, red or left blank')
+        .addStringOption((option) => option.setName('season').setDescription('Season (defaults to the current one)').setRequired(false).setAutocomplete(true))
+    )
+    .addSubcommand((subcommand) =>
+      subcommand
         .setName('crewimport')
         .setDescription('Read this season\'s Schedule channel posts to count main stream crews from before the bot kept them')
     )
